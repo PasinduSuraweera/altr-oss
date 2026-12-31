@@ -16,6 +16,7 @@ from pathlib import Path
 from openai import BadRequestError, OpenAI, RateLimitError
 
 from .prompts import SYSTEM_PROMPT
+from .theme import DEFAULT_THEME, Theme
 from .tools import dispatch, get_tools
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
@@ -49,7 +50,18 @@ def _tool_use_failure_feedback(error: BadRequestError) -> str | None:
 
 
 _CREATE_TOOLS = ["create_document", "create_spreadsheet", "create_presentation"]
-_EDIT_TOOLS = ["read_office_file", "edit_document", "edit_spreadsheet", "edit_presentation"]
+
+# What marks a prompt as being about each kind of file: its extension, or
+# failing any extension, what people call it.
+_EDIT_TOOLS = {
+    "edit_document": (r"\.docx\b", r"\b(word|docs?|documents?)\b"),
+    "edit_spreadsheet": (
+        r"\.xlsx\b", r"\b(excel|spreadsheets?|workbooks?|worksheets?|sheets?)\b"
+    ),
+    "edit_presentation": (
+        r"\.pptx\b", r"\b(powerpoint|presentations?|decks?|slides?)\b"
+    ),
+}
 
 _EDIT_HINTS = re.compile(
     r"\.(docx|xlsx|pptx)\b|\b(edit|update|modify|revise|change|fix|rename|append|"
@@ -63,9 +75,10 @@ def _tools_for(prompt: str, mode: str) -> list[dict]:
 
     'all' always sends every tool - right for paid tiers with real token
     budgets. 'create' sends only the create tools. 'auto' (the default)
-    sends the edit tools only when the prompt suggests an existing file:
-    tool schemas are prompt tokens on every round, and all seven together
-    (~5k tokens) would blow tight per-minute budgets like Groq's free tier.
+    sends edit tools only when the prompt suggests an existing file, and only
+    for the kinds of file it mentions: tool schemas are prompt tokens on every
+    round, and all seven together would blow tight per-minute budgets like
+    Groq's free tier.
     """
     if mode == "all":
         return get_tools()
@@ -73,9 +86,17 @@ def _tools_for(prompt: str, mode: str) -> list[dict]:
         return get_tools(_CREATE_TOOLS)
     if mode != "auto":
         raise ValueError(f"tools must be 'auto', 'all', or 'create', not {mode!r}")
-    if _EDIT_HINTS.search(prompt):
-        return get_tools()
-    return get_tools(_CREATE_TOOLS)
+    if not _EDIT_HINTS.search(prompt):
+        return get_tools(_CREATE_TOOLS)
+    for signs in zip(*_EDIT_TOOLS.values()):  # extensions first, then words
+        matched = [
+            tool
+            for tool, sign in zip(_EDIT_TOOLS, signs)
+            if re.search(sign, prompt, re.IGNORECASE)
+        ]
+        if matched:
+            return get_tools([*_CREATE_TOOLS, "read_office_file", *matched])
+    return get_tools(_CREATE_TOOLS)  # no file is named, so nothing to edit
 
 
 def _rate_limit_delay(error: RateLimitError) -> float:
@@ -97,10 +118,16 @@ def _rate_limit_delay(error: RateLimitError) -> float:
 
 @dataclass
 class RunResult:
-    """Files created during a run, plus the model's final text reply."""
+    """Files created during a run, plus the model's final text reply.
+
+    `rounds` counts model calls, and `errors` holds every tool-call error the
+    model was shown and had to correct.
+    """
 
     files: list[Path] = field(default_factory=list)
     reply: str = ""
+    rounds: int = 0
+    errors: list[str] = field(default_factory=list)
 
 
 class OfficeAgent:
@@ -116,6 +143,7 @@ class OfficeAgent:
         tools: str = "auto",
         docx_template: str | Path | None = None,
         pptx_template: str | Path | None = None,
+        theme: Theme = DEFAULT_THEME,
         client: OpenAI | None = None,
     ) -> None:
         api_key = api_key or os.environ.get("GROQ_API_KEY") or os.environ.get("OPENAI_API_KEY")
@@ -135,6 +163,7 @@ class OfficeAgent:
         # tiers they would otherwise never fit (e.g. Groq free tier).
         self.max_completion_tokens = max_completion_tokens
         self.tools = tools  # 'auto' | 'all' | 'create' - see _tools_for
+        self.theme = theme
         self.templates: dict[str, Path] = {}
         if docx_template:
             self.templates["docx"] = Path(docx_template)
@@ -158,9 +187,8 @@ class OfficeAgent:
         if self.max_completion_tokens is not None:
             request["max_completion_tokens"] = self.max_completion_tokens
 
-        rounds = 0
         rate_limit_waits = 0
-        while rounds < self.max_rounds:
+        while result.rounds < self.max_rounds:
             try:
                 response = self.client.chat.completions.create(
                     messages=messages, **request
@@ -170,7 +198,8 @@ class OfficeAgent:
                 if feedback is None:
                     raise
                 messages.append({"role": "user", "content": feedback})
-                rounds += 1
+                result.errors.append(feedback)
+                result.rounds += 1
                 continue
             except RateLimitError as e:
                 rate_limit_waits += 1
@@ -178,7 +207,7 @@ class OfficeAgent:
                     raise
                 time.sleep(_rate_limit_delay(e))
                 continue  # waiting doesn't consume a round
-            rounds += 1
+            result.rounds += 1
             message = response.choices[0].message
 
             if not message.tool_calls:
@@ -204,8 +233,14 @@ class OfficeAgent:
             )
             for tc in message.tool_calls:
                 outcome = dispatch(
-                    tc.function.name, tc.function.arguments, self.out_dir, self.templates
+                    tc.function.name,
+                    tc.function.arguments,
+                    self.out_dir,
+                    self.templates,
+                    self.theme,
                 )
+                if not outcome.get("ok"):
+                    result.errors.append(outcome.get("error", ""))
                 if outcome.get("ok") and "file" in outcome:  # reads return no file
                     path = Path(outcome["file"])
                     if path not in result.files:

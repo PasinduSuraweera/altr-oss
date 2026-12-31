@@ -25,52 +25,69 @@ from .schemas import (
     ReadFileSpec,
     SpreadsheetSpec,
 )
+from .theme import DEFAULT_THEME, Theme
+
+
+class _Context(NamedTuple):
+    """What the caller configured, as opposed to what the model sent."""
+
+    out_dir: Path
+    templates: dict[str, Path]
+    theme: Theme
 
 
 class _Tool(NamedTuple):
     spec_cls: type[BaseModel]
     description: str
-    # (spec, out_dir, templates) -> JSON-safe outcome dict
-    handler: Callable[[BaseModel, Path, dict[str, Path]], dict[str, Any]]
+    handler: Callable[[BaseModel, _Context], dict[str, Any]]
 
 
 def _create(render, template_key: str | None):
-    def handler(spec, out_dir: Path, templates: dict[str, Path]) -> dict[str, Any]:
+    def handler(spec, context: _Context) -> dict[str, Any]:
+        options = {"theme": context.theme}
         if template_key:
-            path = render(spec, out_dir, template=templates.get(template_key))
-        else:
-            path = render(spec, out_dir)
+            options["template"] = context.templates.get(template_key)
+        path = render(spec, context.out_dir, **options)
         return {"ok": True, "file": str(path)}
 
     return handler
 
 
-def _read(spec, out_dir: Path, templates) -> dict[str, Any]:
-    path = editors.resolve_existing(spec.path, out_dir)
+def _read(spec, context: _Context) -> dict[str, Any]:
+    path = editors.resolve_existing(spec.path, context.out_dir)
     return {"ok": True, "content": editors.read_office(path)}
 
 
 def _edit(edit_fn):
-    def handler(spec, out_dir: Path, templates) -> dict[str, Any]:
-        path = editors.resolve_existing(spec.path, out_dir)
-        return edit_fn(spec, path)
+    def handler(spec, context: _Context) -> dict[str, Any]:
+        path = editors.resolve_existing(spec.path, context.out_dir)
+        return edit_fn(spec, path, theme=context.theme)
 
     return handler
+
+
+def _edit_presentation(spec, context: _Context) -> dict[str, Any]:
+    path = editors.resolve_existing(spec.path, context.out_dir)
+    # Decks built from a brand template keep the template's own look.
+    styled = "pptx" not in context.templates
+    return editors.edit_presentation(spec, path, theme=context.theme, styled=styled)
 
 
 _REGISTRY: dict[str, _Tool] = {
     "create_document": _Tool(
         DocumentSpec,
         "Create a Word document (.docx) from ordered content blocks: headings, "
-        "paragraphs, bullet/numbered lists, tables, images, markdown, and page "
-        "breaks.",
+        "paragraphs, nested bullet/numbered lists, quotes, tables, images, "
+        "markdown, and page breaks. Optional header, footer, page numbers, and "
+        "watermark.",
         _create(render_document, "docx"),
     ),
     "create_spreadsheet": _Tool(
         SpreadsheetSpec,
         "Create an Excel workbook (.xlsx) with one or more worksheets. Supports "
-        "bold header rows, column widths, frozen headers, formulas (string cells "
-        "starting with '='), and bar/line/pie charts of the sheet's data.",
+        "bold header rows, number formats, column widths, frozen headers, formulas "
+        "(string cells starting with '='), and bar/line/pie charts of the sheet's "
+        "data.",
         _create(render_spreadsheet, None),
     ),
     "create_presentation": _Tool(
@@ -89,45 +106,52 @@ _REGISTRY: dict[str, _Tool] = {
     ),
     "edit_document": _Tool(
         EditDocumentSpec,
-        "Edit an existing Word document in place: append content blocks, "
-        "find/replace text, rewrite or delete a paragraph by index (from "
-        "read_office_file).",
+        "Edit an existing Word document in place: append or insert content "
+        "blocks, find/replace text, rewrite, restyle, or delete a paragraph, "
+        "change a table's cells and rows, or set the header, footer, page "
+        "numbers, and watermark. Take indexes from read_office_file.",
         _edit(editors.edit_document),
     ),
     "edit_spreadsheet": _Tool(
         EditSpreadsheetSpec,
         "Edit an existing Excel workbook in place: set cells by A1 reference "
-        "(formulas allowed), append rows, or add a new worksheet. Note: "
-        "existing charts cannot be preserved and will be dropped.",
+        "(formulas allowed), append, insert, or delete rows, format cells, add "
+        "a chart, or add a new worksheet. Existing charts are kept.",
         _edit(editors.edit_spreadsheet),
     ),
     "edit_presentation": _Tool(
         EditPresentationSpec,
-        "Edit an existing PowerPoint deck in place: append slides, retitle a "
-        "slide by index (from read_office_file), or find/replace text across "
-        "slides.",
-        _edit(editors.edit_presentation),
+        "Edit an existing PowerPoint deck in place: append, insert, or delete "
+        "slides, retitle a slide, replace its bullets, restyle its text, or "
+        "find/replace text across slides. Take indexes from read_office_file.",
+        _edit_presentation,
     ),
 }
 
 
 def _schema(spec_cls: type[BaseModel]) -> dict[str, Any]:
-    return _strip_titles(spec_cls.model_json_schema())
+    return _slim(spec_cls.model_json_schema())
 
 
-def _strip_titles(node):
-    """Drop pydantic's auto-generated 'title' annotations - they carry no
-    meaning for the model and cost hundreds of prompt tokens per request.
-    Property entries NAMED 'title' (dict values) are untouched."""
-    if isinstance(node, dict):
-        return {
-            k: _strip_titles(v)
-            for k, v in node.items()
-            if not (k == "title" and isinstance(v, str))
-        }
+def _slim(node):
+    """Drop schema annotations that tell the model nothing - schemas are prompt
+    tokens on every request. That is pydantic's auto-generated titles, null
+    defaults, defaults of constants, and union discriminators (the constants
+    already identify each member). Property entries NAMED 'title' (dict values)
+    are untouched."""
     if isinstance(node, list):
-        return [_strip_titles(v) for v in node]
-    return node
+        return [_slim(v) for v in node]
+    if not isinstance(node, dict):
+        return node
+    return {
+        k: _slim(v)
+        for k, v in node.items()
+        if not (
+            (k == "title" and isinstance(v, str))
+            or (k == "default" and (v is None or "const" in node))
+            or (k == "discriminator" and "propertyName" in v)
+        )
+    }
 
 
 def get_tools(names: list[str] | None = None) -> list[dict[str, Any]]:
@@ -163,11 +187,13 @@ def dispatch(
     arguments: str | dict[str, Any],
     out_dir: str | Path,
     templates: dict[str, Path] | None = None,
+    theme: Theme = DEFAULT_THEME,
 ) -> dict[str, Any]:
     """Execute one tool call and return {"ok": True, ...} or an error dict.
 
     `templates` optionally maps 'docx'/'pptx' to a template file the renderer
-    starts from, for brand styling.
+    starts from, for brand styling. `theme` sets the colors of files made
+    without a template.
     """
     tool = _REGISTRY.get(name)
     if tool is None:
@@ -185,6 +211,6 @@ def dispatch(
         return {"ok": False, "error": f"invalid arguments: {e}"}
 
     try:
-        return tool.handler(spec, Path(out_dir), templates or {})
+        return tool.handler(spec, _Context(Path(out_dir), templates or {}, theme))
     except Exception as e:  # surface renderer/editor failures to the model
         return {"ok": False, "error": f"failed: {e}"}

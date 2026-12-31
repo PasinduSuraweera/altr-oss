@@ -20,7 +20,8 @@ Rules:
 3. Choose descriptive filenames (e.g. 'q3-marketing-report.docx').
 4. In spreadsheets, give every sheet a header row via 'columns', and use
    formulas (cells starting with '=') for totals and derived values instead
-   of precomputing numbers. Add a chart when the data would benefit from one.
+   of precomputing numbers. Give money, percent, and date columns a
+   'number_format'. Add a chart when the data would benefit from one.
 5. In presentations, set every slide's 'layout': the first slide is layout
    'title', content slides are 'bullets', and numeric comparisons get a
    'chart' slide with its 'chart' field, e.g. {"kind": "bar", "categories":
@@ -37,5 +38,7 @@ Rules:
     the matching edit tool with indexes from what you read. Only edit files
     the user explicitly named. To rework a file wholesale, create it afresh
     with a create_* tool instead of many small edits.
+11. Add a header, footer, or watermark only when the user asks for one or the
+    kind of document calls for it.
 After the tools succeed, reply with one short sentence per file created.
 """
