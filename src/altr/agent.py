@@ -120,14 +120,15 @@ def _rate_limit_delay(error: RateLimitError) -> float:
 class RunResult:
     """Files created during a run, plus the model's final text reply.
 
-    `rounds` counts model calls, and `errors` holds every tool-call error the
-    model was shown and had to correct.
+    `rounds` counts model calls, `errors` holds every tool-call error the model
+    was shown and had to correct, and `messages` is the whole conversation.
     """
 
     files: list[Path] = field(default_factory=list)
     reply: str = ""
     rounds: int = 0
     errors: list[str] = field(default_factory=list)
+    messages: list[dict] = field(default_factory=list, repr=False)
 
 
 class OfficeAgent:
@@ -184,7 +185,7 @@ class OfficeAgent:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ]
-        result = RunResult()
+        result = RunResult(messages=messages)
 
         request: dict = {
             "model": self.model,

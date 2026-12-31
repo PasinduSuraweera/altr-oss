@@ -361,6 +361,8 @@ def run_trial(agent: OfficeAgent, task: Task) -> dict:
         return record
     finally:
         record["seconds"] = round(time.monotonic() - started, 2)
+    transcript = agent.out_dir / "transcript.json"
+    transcript.write_text(json.dumps(result.messages[1:], indent=1), encoding="utf-8")
     record |= {"rounds": result.rounds, "tool_errors": [e[:400] for e in result.errors]}
 
     if not path.is_file() or path.read_bytes() == untouched:

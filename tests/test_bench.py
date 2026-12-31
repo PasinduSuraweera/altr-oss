@@ -126,6 +126,8 @@ def test_corrected_tool_errors_are_counted(tmp_path):
     record = _trial(tmp_path, "budget", (name, {}), (name, {"filename": "budget.xlsx", **args}))
     assert record["status"] == PASS
     assert record["rounds"] == 3 and len(record["tool_errors"]) == 1
+    transcript = json.loads((tmp_path / "transcript.json").read_text())
+    assert [m["role"] for m in transcript] == ["user"] + ["assistant", "tool"] * 2
 
 
 def test_run_resumes_and_retries_only_api_errors(tmp_path):

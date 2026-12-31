@@ -32,9 +32,9 @@ permissions:
   contents: read
 
 env:
-  MODELS: ${{ inputs.models || 'ollama/granite4:3b ollama/qwen3.5:4b ollama/ministral-3:8b ollama/gemma4:e4b ollama/gpt-oss:20b' }}
+  MODELS: ${{ inputs.models || 'ollama/qwen3.5:4b ollama/ministral-3:8b ollama/ministral-3:3b ollama/llama3.1:8b ollama/qwen3.5:2b ollama/granite4:3b' }}
   TRIALS: ${{ inputs.trials || '1' }}
-  TASKS: ${{ inputs.tasks || (github.event_name == 'push' && 'budget edit-spreadsheet') || '' }}
+  TASKS: ${{ inputs.tasks || (github.event_name == 'push' && 'budget edit-spreadsheet edit-document slide-chart') || '' }}
   EFFORT: ${{ inputs.reasoning_effort }}
 
 jobs:
@@ -102,6 +102,31 @@ jobs:
           for task in $TASKS; do args+=(--task "$task"); done
           if [ -n "$EFFORT" ]; then args+=(--reasoning-effort "$EFFORT"); fi
           altr bench "${args[@]}"
+
+      - name: Show failed trials
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, re
+          from pathlib import Path
+
+          out = Path("bench-results")
+          for line in (out / "results.jsonl").read_text().splitlines():
+              r = json.loads(line)
+              print("RESULT", line)
+              if r["status"] == "pass":
+                  continue
+              folder = re.sub(r"[^\w.-]+", "_", r["model"])
+              path = out / "files" / folder / r["task"] / str(r["trial"]) / "transcript.json"
+              for m in json.loads(path.read_text()) if path.is_file() else []:
+                  for call in m.get("tool_calls") or []:
+                      f = call["function"]
+                      print("  CALL", f["name"], f["arguments"][:1500])
+                  if m["role"] == "tool":
+                      print("  TOOL", m["content"][:500])
+                  elif not m.get("tool_calls") and m["role"] == "assistant":
+                      print("  SAID", m["content"][:300])
+          PY
 
       - name: Show the server log
         if: always() && startsWith(matrix.model, 'ollama/')
