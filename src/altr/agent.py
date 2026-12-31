@@ -141,6 +141,8 @@ class OfficeAgent:
         temperature: float = 0.3,
         max_completion_tokens: int | None = None,
         tools: str = "auto",
+        reasoning_effort: str | None = None,
+        timeout: float | None = None,
         docx_template: str | Path | None = None,
         pptx_template: str | Path | None = None,
         theme: Theme = DEFAULT_THEME,
@@ -151,7 +153,10 @@ class OfficeAgent:
             raise ValueError(
                 "no API key: pass api_key= or set GROQ_API_KEY (or OPENAI_API_KEY)"
             )
-        self.client = client or OpenAI(base_url=base_url, api_key=api_key)
+        # The SDK gives up after 10 minutes and starts over, which a local model
+        # on a CPU can need for one long document.
+        options = {} if timeout is None else {"timeout": timeout, "max_retries": 0}
+        self.client = client or OpenAI(base_url=base_url, api_key=api_key, **options)
         self.model = model
         self.out_dir = Path(out_dir)
         self.max_rounds = max_rounds
@@ -164,6 +169,9 @@ class OfficeAgent:
         self.max_completion_tokens = max_completion_tokens
         self.tools = tools  # 'auto' | 'all' | 'create' - see _tools_for
         self.theme = theme
+        # How long a reasoning model thinks before answering, for endpoints that
+        # support it: 'low', 'medium', 'high', or 'none' on Ollama.
+        self.reasoning_effort = reasoning_effort
         self.templates: dict[str, Path] = {}
         if docx_template:
             self.templates["docx"] = Path(docx_template)
@@ -186,6 +194,8 @@ class OfficeAgent:
         }
         if self.max_completion_tokens is not None:
             request["max_completion_tokens"] = self.max_completion_tokens
+        if self.reasoning_effort is not None:
+            request["reasoning_effort"] = self.reasoning_effort
 
         rate_limit_waits = 0
         while result.rounds < self.max_rounds:

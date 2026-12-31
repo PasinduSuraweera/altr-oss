@@ -119,6 +119,16 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
         "some providers count against per-minute limits (try 2500 on Groq's "
         "free tier for long documents)",
     )
+    parser.add_argument(
+        "--reasoning-effort", default=None, metavar="LEVEL",
+        help="how long a reasoning model thinks, where the endpoint supports it: "
+        "low, medium, high, or none (Ollama)",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=None, metavar="SECONDS",
+        help="how long to wait for one model reply (default: 600); raise it for "
+        "local models on a CPU",
+    )
 
 
 def _add_template_options(parser: argparse.ArgumentParser) -> None:
@@ -159,6 +169,8 @@ def _agent(args: argparse.Namespace, model: str, out_dir: str | Path, **options)
         temperature=args.temperature,
         max_completion_tokens=args.max_completion_tokens,
         tools=args.tools,
+        reasoning_effort=args.reasoning_effort,
+        timeout=args.timeout,
         **options,
     )
 
