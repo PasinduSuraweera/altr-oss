@@ -1,6 +1,8 @@
 {
   "filename": "engineer-onboarding.docx",
   "title": "Engineering Onboarding Guide",
+  "header": "Engineering handbook",
+  "page_numbers": true,
   "blocks": [
     { "type": "heading", "level": 1, "text": "Week one" },
     { "type": "paragraph", "text": "Welcome aboard! This guide walks you through your first week." },

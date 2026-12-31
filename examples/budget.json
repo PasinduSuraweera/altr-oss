@@ -5,7 +5,7 @@
       "name": "Monthly",
       "columns": [
         { "header": "Item", "width": 28 },
-        { "header": "Cost (USD)", "width": 14 }
+        { "header": "Cost", "width": 14, "number_format": "$#,##0" }
       ],
       "rows": [
         ["Cloud hosting", 320],
@@ -19,6 +19,7 @@
         {
           "kind": "bar",
           "title": "Monthly costs",
+          "y_title": "USD per month",
           "label_column": 1,
           "value_columns": [2]
         }

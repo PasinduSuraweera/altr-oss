@@ -27,8 +27,16 @@ altr render presentation examples/pitch-deck.json
 - Every schema or renderer change needs a test that re-opens the generated
   file and asserts on its contents (see `tests/test_renderers.py`).
 - Colors and other visual constants live in `src/altr/theme.py` - renderers
-  must not hard-code their own. The chart palette's slot order is a
-  colorblind-safety property; never reorder or extend it casually.
+  take them from the `Theme` they are given and must not hard-code their own.
+  The default chart palette's slot order is a colorblind-safety property; never
+  reorder or extend it casually.
+- Drawings, charts, and shapes in an edited workbook must survive untouched;
+  `tests/test_spreadsheet_edits.py` checks this against files made by another
+  library.
+- A new benchmark task in `src/altr/bench.py` needs a good and a bad answer in
+  `tests/test_bench.py`, to prove its checks can tell them apart.
+- Schemas are prompt tokens on every request. Compare
+  `len(json.dumps(get_tools()))` before and after a schema change.
 - For visual changes, open the generated files (or export them to
   PDF/PNG) and look at them - structural asserts don't catch layout bugs.
 - Loosen schemas toward what models actually emit (accept both shapes,
