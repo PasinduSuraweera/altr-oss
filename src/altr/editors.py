@@ -31,7 +31,13 @@ from .renderers.docx import add_block, set_inline
 from .renderers.page_setup import apply_page_setup, read_page_setup
 from .renderers.pptx import add_slide, set_font
 from .renderers.xlsx import CHART_ROWS, add_chart_to_sheet, write_sheet
-from .rows import append_rows, delete_rows, insert_rows
+from .rows import (
+    append_rows,
+    check_formula,
+    delete_rows,
+    insert_rows,
+    short_totals,
+)
 from .schemas import (
     AddChart,
     AddSheet,
@@ -143,14 +149,19 @@ def _read_xlsx(path: Path) -> dict:
     wb = _load_workbook(path)
     sheets = []
     for ws in wb.worksheets:
-        rows = []
-        for row in ws.iter_rows(max_row=_READ_ROW_CAP, values_only=True):
-            rows.append([_clip(v) if isinstance(v, str) else v for v in row])
+        rows = {}  # by Excel row number, so the model never has to count
+        total_rows = ws.max_row  # asking iter_rows for more would create them
+        shown = min(total_rows, _READ_ROW_CAP)
+        for number, row in enumerate(ws.iter_rows(max_row=shown, values_only=True), 1):
+            if any(value is not None for value in row):
+                rows[str(number)] = [
+                    _clip(v) if isinstance(v, str) else v for v in row
+                ]
         sheets.append(
             {
                 "name": ws.title,
-                "rows_shown": len(rows),
-                "total_rows": ws.max_row,
+                "rows_shown": shown,
+                "total_rows": total_rows,
                 "rows": rows,
                 "charts": len(ws._charts),
             }
@@ -370,7 +381,9 @@ def edit_spreadsheet(
         ws = _worksheet(wb, edit.sheet)
         if isinstance(edit, SetCells):
             for ref, value in edit.cells.items():
-                ws[ref] = value
+                cell = ws[ref]
+                check_formula(ws, cell.row, cell.column, value)
+                cell.value = value
         elif isinstance(edit, AppendRows):
             append_rows(ws, edit.rows)
         elif isinstance(edit, (InsertRows, DeleteRows)):
@@ -393,15 +406,20 @@ def edit_spreadsheet(
     wb.save(buffer)
     path.write_bytes(drawings.restore(buffer.getvalue()))
     result = {"ok": True, "file": str(path)}
+    warnings_found = short_totals(wb)
     if lost := _unsupported_features(drawings):
-        result["warning"] = (
+        warnings_found.append(
             f"the xlsx editor cannot keep {' or '.join(lost)}; they were removed. "
             "Tell the user."
         )
+    if warnings_found:
+        result["warning"] = " ".join(warnings_found)
     return result
 
 
 def _worksheet(wb, name: str):
+    if not name and len(wb.worksheets) == 1:
+        return wb.worksheets[0]
     for ws in wb.worksheets:
         if ws.title.lower() == name.lower():
             return ws

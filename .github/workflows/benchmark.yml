@@ -1,0 +1,170 @@
+name: Benchmark
+
+# Runs `altr bench` with one runner per model and trial. Ollama models run on
+# the runner itself and need no API key. Hosted models need a repository secret:
+# GROQ_API_KEY or OPENROUTER_API_KEY.
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Space-separated, as provider/model (ollama/..., groq/..., openrouter/...)"
+        required: true
+        default: >-
+          ollama/qwen3.5:2b ollama/qwen3.5:4b ollama/qwen3.5:9b
+          ollama/gemma4:e2b ollama/gemma4:e4b
+          ollama/ministral-3:3b ollama/ministral-3:8b
+          ollama/llama3.2:3b ollama/llama3.1:8b
+          ollama/granite4:3b ollama/phi4-mini ollama/gpt-oss:20b
+      trials:
+        description: "Runs per task"
+        default: "3"
+      tasks:
+        description: "Space-separated task names; empty runs all of them"
+        default: ""
+      reasoning_effort:
+        description: "Empty for each model's default; 'none' turns thinking off on Ollama"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  MODELS: ${{ inputs.models }}
+  TRIALS: ${{ inputs.trials }}
+  TASKS: ${{ inputs.tasks }}
+  EFFORT: ${{ inputs.reasoning_effort }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      models: ${{ steps.list.outputs.models }}
+      trials: ${{ steps.list.outputs.trials }}
+    steps:
+      - id: list
+        run: |
+          echo "models=$(jq -cn --arg m "$MODELS" '$m | [splits("\\s+")] | map(select(. != "")) | unique')" >> "$GITHUB_OUTPUT"
+          echo "trials=$(jq -cn --argjson n "$TRIALS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(needs.plan.outputs.models) }}
+        trial: ${{ fromJSON(needs.plan.outputs.trials) }}
+    env:
+      MODEL: ${{ matrix.model }}
+      TRIAL: ${{ matrix.trial }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+
+      - name: Start Ollama
+        if: startsWith(matrix.model, 'ollama/')
+        env:
+          # The default context cuts off altr's tool definitions.
+          OLLAMA_CONTEXT_LENGTH: "16384"
+          OLLAMA_KEEP_ALIVE: "-1"
+          OLLAMA_NUM_PARALLEL: "1"
+          OLLAMA_FLASH_ATTENTION: "1"
+          OLLAMA_KV_CACHE_TYPE: "q8_0"
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          curl -fsSL https://ollama.com/install.sh | sh
+          sudo systemctl stop ollama || true
+          nohup ollama serve > ollama.log 2>&1 &
+          timeout 60 sh -c 'until ollama list; do sleep 1; done'
+          ollama pull "${MODEL#ollama/}"
+          ollama show "${MODEL#ollama/}"
+          df -h / && free -h
+
+      - name: Run the benchmark
+        # Stop early enough to still upload what finished.
+        timeout-minutes: 330
+        env:
+          GROQ_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          case "$MODEL" in
+            ollama/*) url=http://localhost:11434/v1; key=ollama ;;
+            groq/*) url=https://api.groq.com/openai/v1; key=$GROQ_KEY ;;
+            openrouter/*) url=https://openrouter.ai/api/v1; key=$OPENROUTER_KEY ;;
+            *) echo "::error::unknown provider in $MODEL"; exit 1 ;;
+          esac
+          if [ -z "$key" ]; then echo "::error::no API key secret set for $MODEL"; exit 1; fi
+          export OPENAI_API_KEY=$key
+          args=(--base-url "$url" --model "${MODEL#*/}" --trials 1 --first-trial "$TRIAL")
+          args+=(--max-completion-tokens 4096 --timeout 1500)
+          for task in $TASKS; do args+=(--task "$task"); done
+          if [ -n "$EFFORT" ]; then args+=(--reasoning-effort "$EFFORT"); fi
+          altr bench "${args[@]}"
+
+      - name: Show failed trials
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, re
+          from pathlib import Path
+
+          out = Path("bench-results")
+          for line in (out / "results.jsonl").read_text().splitlines():
+              r = json.loads(line)
+              print("RESULT", line)
+              if r["status"] == "pass":
+                  continue
+              folder = re.sub(r"[^\w.-]+", "_", r["model"])
+              path = out / "files" / folder / r["task"] / str(r["trial"]) / "transcript.json"
+              for m in json.loads(path.read_text()) if path.is_file() else []:
+                  for call in m.get("tool_calls") or []:
+                      f = call["function"]
+                      print("  CALL", f["name"], f["arguments"][:1500])
+                  if m["role"] == "tool":
+                      print("  TOOL", m["content"][:500])
+                  elif not m.get("tool_calls") and m["role"] == "assistant":
+                      print("  SAID", m["content"][:300])
+          PY
+
+      - name: Show the server log
+        if: always() && startsWith(matrix.model, 'ollama/')
+        run: grep -vE 'GET|HEAD' ollama.log | tail -40 || true
+
+      - id: name
+        if: always()
+        run: echo "slug=$(echo "$MODEL" | tr -c 'A-Za-z0-9.\n-' '_')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ steps.name.outputs.slug }}-${{ matrix.trial }}
+          path: bench-results/
+
+  report:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: parts
+      - name: Combine
+        run: |
+          mkdir -p combined
+          cat parts/*/results.jsonl > combined/results.jsonl
+          python -c "from pathlib import Path; from altr.bench import write_report; write_report(Path('combined/results.jsonl'))"
+          cat combined/report.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined-results
+          path: combined/

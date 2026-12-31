@@ -13,6 +13,7 @@ from openpyxl.styles import Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from ..rows import check_formula
 from ..schemas import Sheet, SheetChart, SpreadsheetSpec
 from ..theme import DEFAULT_THEME, Theme
 
@@ -63,6 +64,8 @@ def write_sheet(wb: Workbook, sheet: Sheet, theme: Theme = DEFAULT_THEME) -> Non
     for r, row in enumerate(sheet.rows):
         is_total = r == total_row
         for c in range(1, width + 1):
+            if c <= len(row):
+                check_formula(ws, r + first_data_row, c, row[c - 1])
             cell = ws.cell(
                 row=r + first_data_row,
                 column=c,
@@ -141,14 +144,19 @@ def _add_chart(
     anchor_row: int,
 ) -> bool:
     """Draw one chart beside the data; False if there is nothing to plot."""
+    while rows and not any(value not in (None, "") for value in rows[-1]):
+        rows = rows[:-1]  # blank padding would hide the total row
+    if not rows:
+        return False
     # Plot data rows only - a trailing 'Total' row would dwarf the categories.
     data_rows = len(rows) - (1 if _total_row_index(rows) is not None else 0)
     if not data_rows:
         return False
     last_row = first_data_row + data_rows - 1
-    value_columns = spec.value_columns or _numeric_columns(
-        rows, exclude=spec.label_column
-    )
+    width = max(len(row) for row in rows)
+    value_columns = [
+        c for c in spec.value_columns or [] if c <= width and c != spec.label_column
+    ] or _numeric_columns(rows, exclude=spec.label_column)
     if not value_columns:
         return False
 

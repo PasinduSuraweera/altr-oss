@@ -225,3 +225,17 @@ def test_agent_tools_mode_controls_schema_payload(tmp_path):
         "update report.docx"
     )
     assert len(client.requests[2]["tools"]) == 3
+
+
+def test_agent_passes_reasoning_effort_only_when_set(tmp_path):
+    client = FakeClient([_response(content="ok"), _response(content="ok")])
+    OfficeAgent(client=client, out_dir=tmp_path).run("hi")
+    OfficeAgent(client=client, out_dir=tmp_path, reasoning_effort="none").run("hi")
+    assert "reasoning_effort" not in client.requests[0]
+    assert client.requests[1]["reasoning_effort"] == "none"
+
+
+def test_agent_timeout_disables_the_sdks_silent_restarts(tmp_path):
+    client = OfficeAgent(api_key="k", out_dir=tmp_path, timeout=1800).client
+    assert client.timeout == 1800 and client.max_retries == 0
+    assert OfficeAgent(api_key="k", out_dir=tmp_path).client.max_retries > 0

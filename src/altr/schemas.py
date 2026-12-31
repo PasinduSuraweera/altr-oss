@@ -7,11 +7,20 @@ field descriptions model-facing - they are effectively prompt text.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal, Union
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from .formats import normalize_number_format
+from .repair import number_from_text
 from .theme import normalize_hex
 
 ChartType = Literal["bar", "line", "pie"]
@@ -140,6 +149,13 @@ Block = Annotated[
 ]
 
 
+_PAGE_PLACEHOLDER = r"(?:[XYN#]|\{[^{}]*\}|\[[^\[\]]*\]|<[^<>]*>)"
+_TYPED_PAGE_NUMBER = re.compile(
+    rf"\bpage\s+{_PAGE_PLACEHOLDER}(?!\w)(?:\s*(?:of|/)\s*{_PAGE_PLACEHOLDER}(?!\w))?",
+    re.IGNORECASE,
+)
+
+
 class PageSetup(_SharedFields):
     """Content repeated on every page."""
 
@@ -149,6 +165,17 @@ class PageSetup(_SharedFields):
     watermark: str | None = Field(
         None, description="Large faint text behind every page, e.g. 'DRAFT'."
     )
+
+    @model_validator(mode="after")
+    def _use_real_page_numbers(self):
+        """Turn a typed-out 'Page X of Y' into page numbers that work."""
+        if self.footer and (match := _TYPED_PAGE_NUMBER.search(self.footer)):
+            self.footer = (
+                self.footer[: match.start()] + self.footer[match.end() :]
+            ).strip(" |-\t")
+            if self.page_numbers is None:
+                self.page_numbers = True
+        return self
 
 
 class DocumentSpec(PageSetup):
@@ -161,11 +188,24 @@ class DocumentSpec(PageSetup):
 
 # --- Spreadsheets (.xlsx) ---------------------------------------------------
 
-Cell = Union[str, int, float, bool, None]
+# Text cells holding a plain number become numbers, or formulas would skip them.
+Cell = Annotated[Union[str, int, float, bool, None], BeforeValidator(number_from_text)]
 
 
 class Column(BaseModel):
     header: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _find_header(cls, data):
+        """Accept "Cost" and {"name": "Cost"} for {"header": "Cost"}."""
+        if isinstance(data, str):
+            return {"header": data}
+        if isinstance(data, dict) and "header" not in data:
+            names = (data.get(key) for key in ("name", "title", "text"))
+            return {**data, "header": next((n for n in names if n), "")}
+        return data
+
     width: float | None = Field(None, gt=0, description="Column width in characters.")
     number_format: NumberFormat | None = Field(None, description=_FORMAT_DESC)
 
@@ -210,6 +250,16 @@ class Sheet(BaseModel):
         default_factory=list,
         description="Charts plotting this sheet's data, placed beside it.",
     )
+
+    @model_validator(mode="after")
+    def _drop_repeated_header(self) -> "Sheet":
+        """Models often repeat the column names as the first row of data."""
+        headers = [column.header.strip().lower() for column in self.columns]
+        if any(headers) and self.rows:
+            first = [str(cell or "").strip().lower() for cell in self.rows[0]]
+            if first == headers:
+                self.rows = self.rows[1:]
+        return self
 
 
 class SpreadsheetSpec(BaseModel):
@@ -267,6 +317,16 @@ class Slide(BaseModel):
     chart: SlideChart | None = Field(None, description="Required for the 'chart' layout.")
     image: SlideImage | None = Field(None, description="Required for the 'image' layout.")
     notes: str | None = Field(None, description="Speaker notes for this slide.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _find_title(cls, data):
+        """Models often title the chart instead of the slide it is on."""
+        if isinstance(data, dict) and not data.get("title"):
+            chart = data.get("chart")
+            title = chart.get("title") if isinstance(chart, dict) else None
+            return {**data, "title": title or ""}
+        return data
 
     @model_validator(mode="after")
     def _check_layout_content(self) -> "Slide":
@@ -408,7 +468,9 @@ class SetCells(BaseModel):
     """Write values into individual cells by A1-style reference."""
 
     op: Literal["set_cells"] = "set_cells"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     cells: dict[str, Cell] = Field(
         min_length=1,
         description="A1-style refs to values, e.g. {\"B2\": 120, \"C7\": \"=SUM(C2:C6)\"}.",
@@ -419,16 +481,20 @@ class AppendRows(BaseModel):
     """Add data rows after the last used row of a worksheet."""
 
     op: Literal["append_rows"] = "append_rows"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     rows: list[list[Cell]] = Field(min_length=1)
 
 
 class InsertRows(BaseModel):
-    """Insert data rows above an existing row, e.g. above a Total row. Formulas
-    and charts are adjusted to follow."""
+    """Insert data rows above an existing row, e.g. above a Total row. The
+    total's formula and charts grow to include them, so leave those alone."""
 
     op: Literal["insert_rows"] = "insert_rows"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     before_row: int = Field(ge=1, description="1-based Excel row number.")
     rows: list[list[Cell]] = Field(min_length=1)
 
@@ -437,7 +503,9 @@ class DeleteRows(BaseModel):
     """Delete rows. Formulas and charts are adjusted to follow."""
 
     op: Literal["delete_rows"] = "delete_rows"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     first_row: int = Field(ge=1, description="1-based Excel row number.")
     count: int = Field(1, ge=1)
 
@@ -446,7 +514,9 @@ class FormatCells(TextStyle):
     """Restyle a range of cells without changing its values."""
 
     op: Literal["format_cells"] = "format_cells"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     range: str = Field(description="A1-style range, e.g. 'B2:B20', 'C:C', or 'A1'.")
     fill: HexColor | None = Field(None, description="Background color, hex.")
     number_format: NumberFormat | None = Field(None, description=_FORMAT_DESC)
@@ -456,7 +526,9 @@ class AddChart(BaseModel):
     """Add a chart of a worksheet's existing data."""
 
     op: Literal["add_chart"] = "add_chart"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     chart: SheetChart
 
 

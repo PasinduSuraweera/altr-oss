@@ -86,6 +86,10 @@ def main(argv: list[str] | None = None) -> int:
         help=f"run only this task (repeatable): {', '.join(TASKS)}",
     )
     bench.add_argument("--trials", type=int, default=3, help="runs per model and task (default: 3)")
+    bench.add_argument(
+        "--first-trial", type=int, default=1, metavar="N",
+        help="number trials from N, to split them across machines",
+    )
     bench.add_argument("--out", default="bench-results", help="results directory (default: ./bench-results)")
     _add_model_options(bench)
 
@@ -118,6 +122,16 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
         help="cap the model's output tokens; also shrinks the request budget "
         "some providers count against per-minute limits (try 2500 on Groq's "
         "free tier for long documents)",
+    )
+    parser.add_argument(
+        "--reasoning-effort", default=None, metavar="LEVEL",
+        help="how long a reasoning model thinks, where the endpoint supports it: "
+        "low, medium, high, or none (Ollama)",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=None, metavar="SECONDS",
+        help="how long to wait for one model reply (default: 600); raise it for "
+        "local models on a CPU",
     )
 
 
@@ -159,6 +173,8 @@ def _agent(args: argparse.Namespace, model: str, out_dir: str | Path, **options)
         temperature=args.temperature,
         max_completion_tokens=args.max_completion_tokens,
         tools=args.tools,
+        reasoning_effort=args.reasoning_effort,
+        timeout=args.timeout,
         **options,
     )
 
@@ -195,6 +211,7 @@ def _bench(args: argparse.Namespace) -> int:
         args.out,
         tasks=args.tasks,
         trials=args.trials,
+        first_trial=args.first_trial,
     )
     print()
     print(report(load_results(results)))

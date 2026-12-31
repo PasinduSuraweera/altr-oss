@@ -12,8 +12,9 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
-from openai import BadRequestError, OpenAI, RateLimitError
+from openai import BadRequestError, InternalServerError, OpenAI, RateLimitError
 
 from .prompts import SYSTEM_PROMPT
 from .theme import DEFAULT_THEME, Theme
@@ -21,6 +22,61 @@ from .tools import dispatch, get_tools
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
+
+
+_MAX_NUDGES = 2
+_NUDGE = (
+    "Nothing was run: your reply was not a tool call. If the task is not done "
+    "yet, call the tool now through the tool-calling interface, not as text."
+)
+
+
+def _call_in_text(text: str, tool_names: list[str]):
+    """A tool call written out in the reply, the way small models do when they
+    miss the tool-calling format: {"name": ..., "arguments": {...}} or
+    tool_name({...}). None if there isn't a clear one."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        found, _ = json.JSONDecoder().raw_decode(text[start:])
+    except json.JSONDecodeError:
+        return None
+    if found.get("name") in tool_names:
+        name, arguments = found["name"], found.get("arguments", found.get("parameters"))
+    else:
+        before = re.search(r"(\w+)\s*\(?\s*$", text[:start])
+        name, arguments = before and before[1], found
+    if name not in tool_names or not isinstance(arguments, dict):
+        return None
+    function = SimpleNamespace(name=name, arguments=json.dumps(arguments))
+    return SimpleNamespace(id=f"text-{len(text)}-{start}", function=function)
+
+
+def _looks_like_a_call(text: str, tool_names: list[str]) -> bool:
+    names = "|".join(tool_names)
+    return bool(re.search(rf"\b({names})\b[\"']?\s*[({{\[,]", text))
+
+
+# What Ollama and llama.cpp say when a model's tool call is not valid JSON.
+_MALFORMED_CALL = re.compile(
+    r"invalid character|unexpected end of JSON|parsing tool call|failed to parse",
+    re.IGNORECASE,
+)
+
+
+def _malformed_call_feedback(error: InternalServerError) -> str | None:
+    """Feedback for the model when a local server could not parse its tool call.
+
+    Ollama answers 500 instead of returning the broken call. Returns None for
+    real server failures, which should keep raising.
+    """
+    if not _MALFORMED_CALL.search(str(error)):
+        return None
+    return (
+        "Your last tool call was not valid JSON, so it could not be run "
+        f"({error}). Call the tool again with complete, valid JSON arguments."
+    )
 
 
 def _tool_use_failure_feedback(error: BadRequestError) -> str | None:
@@ -120,14 +176,15 @@ def _rate_limit_delay(error: RateLimitError) -> float:
 class RunResult:
     """Files created during a run, plus the model's final text reply.
 
-    `rounds` counts model calls, and `errors` holds every tool-call error the
-    model was shown and had to correct.
+    `rounds` counts model calls, `errors` holds every tool-call error the model
+    was shown and had to correct, and `messages` is the whole conversation.
     """
 
     files: list[Path] = field(default_factory=list)
     reply: str = ""
     rounds: int = 0
     errors: list[str] = field(default_factory=list)
+    messages: list[dict] = field(default_factory=list, repr=False)
 
 
 class OfficeAgent:
@@ -141,6 +198,8 @@ class OfficeAgent:
         temperature: float = 0.3,
         max_completion_tokens: int | None = None,
         tools: str = "auto",
+        reasoning_effort: str | None = None,
+        timeout: float | None = None,
         docx_template: str | Path | None = None,
         pptx_template: str | Path | None = None,
         theme: Theme = DEFAULT_THEME,
@@ -151,7 +210,10 @@ class OfficeAgent:
             raise ValueError(
                 "no API key: pass api_key= or set GROQ_API_KEY (or OPENAI_API_KEY)"
             )
-        self.client = client or OpenAI(base_url=base_url, api_key=api_key)
+        # The SDK gives up after 10 minutes and starts over, which a local model
+        # on a CPU can need for one long document.
+        options = {} if timeout is None else {"timeout": timeout, "max_retries": 0}
+        self.client = client or OpenAI(base_url=base_url, api_key=api_key, **options)
         self.model = model
         self.out_dir = Path(out_dir)
         self.max_rounds = max_rounds
@@ -164,6 +226,9 @@ class OfficeAgent:
         self.max_completion_tokens = max_completion_tokens
         self.tools = tools  # 'auto' | 'all' | 'create' - see _tools_for
         self.theme = theme
+        # How long a reasoning model thinks before answering, for endpoints that
+        # support it: 'low', 'medium', 'high', or 'none' on Ollama.
+        self.reasoning_effort = reasoning_effort
         self.templates: dict[str, Path] = {}
         if docx_template:
             self.templates["docx"] = Path(docx_template)
@@ -176,7 +241,7 @@ class OfficeAgent:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ]
-        result = RunResult()
+        result = RunResult(messages=messages)
 
         request: dict = {
             "model": self.model,
@@ -186,15 +251,22 @@ class OfficeAgent:
         }
         if self.max_completion_tokens is not None:
             request["max_completion_tokens"] = self.max_completion_tokens
+        if self.reasoning_effort is not None:
+            request["reasoning_effort"] = self.reasoning_effort
 
+        tool_names = [tool["function"]["name"] for tool in request["tools"]]
+        nudges = 0
         rate_limit_waits = 0
         while result.rounds < self.max_rounds:
             try:
                 response = self.client.chat.completions.create(
                     messages=messages, **request
                 )
-            except BadRequestError as e:
-                feedback = _tool_use_failure_feedback(e)
+            except (BadRequestError, InternalServerError) as e:
+                if isinstance(e, InternalServerError):
+                    feedback = _malformed_call_feedback(e)
+                else:
+                    feedback = _tool_use_failure_feedback(e)
                 if feedback is None:
                     raise
                 messages.append({"role": "user", "content": feedback})
@@ -209,10 +281,24 @@ class OfficeAgent:
                 continue  # waiting doesn't consume a round
             result.rounds += 1
             message = response.choices[0].message
+            tool_calls = message.tool_calls
 
-            if not message.tool_calls:
-                result.reply = message.content or ""
-                return result
+            if not tool_calls:
+                text = message.content or ""
+                if call := _call_in_text(text, tool_names):
+                    tool_calls = [call]
+                else:
+                    messages.append({"role": "assistant", "content": text})
+                    stalled = _looks_like_a_call(text, tool_names) or not (
+                        text.strip() or result.files
+                    )
+                    if stalled and nudges < _MAX_NUDGES:
+                        nudges += 1
+                        messages.append({"role": "user", "content": _NUDGE})
+                        result.errors.append(_NUDGE)
+                        continue
+                    result.reply = text
+                    return result
 
             messages.append(
                 {
@@ -227,11 +313,11 @@ class OfficeAgent:
                                 "arguments": tc.function.arguments,
                             },
                         }
-                        for tc in message.tool_calls
+                        for tc in tool_calls
                     ],
                 }
             )
-            for tc in message.tool_calls:
+            for tc in tool_calls:
                 outcome = dispatch(
                     tc.function.name,
                     tc.function.arguments,

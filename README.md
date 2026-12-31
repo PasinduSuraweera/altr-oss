@@ -65,11 +65,17 @@ Files land in `./output`. Works with any OpenAI-compatible server:
 altr make "..." --model openai/gpt-oss-120b
 
 # Ollama, fully local
-altr make "..." --base-url http://localhost:11434/v1 --model llama3.3 --api-key ollama
+altr make "..." --base-url http://localhost:11434/v1 --model ministral-3:8b --api-key ollama
 
 # vLLM / LM Studio / anything else that speaks chat completions
 altr make "..." --base-url http://localhost:8000/v1 --model my-model
 ```
+
+**On Ollama, raise the context window first**: set `OLLAMA_CONTEXT_LENGTH=16384`
+before `ollama serve`. A small default can cut off the tool definitions, and the
+model then has to guess the format. On a slow machine, also pass
+`--timeout 1800` so long replies aren't abandoned after 10 minutes.
+[These models](#which-models-work) handle altr's tools well.
 
 Generation runs at `--temperature 0.3` by default - tool arguments are
 structured output, and sampling cooler makes small models dramatically more
@@ -284,26 +290,53 @@ from altr import to_pdf
 to_pdf("output/report.docx")
 ```
 
-## Benchmark your model
+## Which models work
 
-Not every model can handle document work. `altr bench` measures how reliably
-one does:
+Small local models can handle real document work. Twelve open-weight models, all
+running on Ollama, each got eight tasks three times: six Word, Excel, and
+PowerPoint files to create to spec, and two existing files to edit.
+
+| Model | Passed | Creating files | Editing files |
+| --- | --- | --- | --- |
+| `ministral-3:8b` | **23/24** | 17/18 | 6/6 |
+| `qwen3.5:9b` | **23/24** | 17/18 | 6/6 |
+| `gemma4:e2b` | **22/24** | 16/18 | 6/6 |
+| `gpt-oss:20b` | **22/24** | 16/18 | 6/6 |
+| `gemma4:e4b` | **21/24** | 15/18 | 6/6 |
+| `granite4:3b` | **20/24** | 15/18 | 5/6 |
+| `qwen3.5:4b` | **20/24** | 14/18 | 6/6 |
+| `ministral-3:3b` | **15/24** | 11/18 | 4/6 |
+| `llama3.1:8b` | **13/24** | 11/18 | 2/6 |
+| `qwen3.5:2b` | **11/24** | 10/18 | 1/6 |
+| `llama3.2:3b` | **7/24** | 7/18 | 0/6 |
+| `phi4-mini` | **4/24** | 4/18 | 0/6 |
+
+A trial only passes if the file meets every check: is the total a formula over
+the right cells, is the rest of the document untouched, did the chart survive?
+The checks are code, so no model grades another.
+
+Read the scores with two things in mind. With 24 trials each, a gap of one or two
+passes means little. And altr was improved using failures from earlier runs of
+these same tasks, so expect somewhat lower rates on work of your own.
+[Results per task, raw data, and method](benchmarks/README.md).
+
+### Benchmark your own model
 
 ```sh
 altr bench --model openai/gpt-oss-120b --model openai/gpt-oss-20b
-altr bench --base-url http://localhost:11434/v1 --api-key ollama --model llama3.3
+altr bench --base-url http://localhost:11434/v1 --api-key ollama --model qwen3.5:4b
 ```
-
-Each model gets eight tasks, three times each: a structured report, page setup,
-a budget with formula totals, charts in Excel and PowerPoint, a slide deck, and
-edits to an existing document and workbook. Scoring opens each file and checks
-it in code (is the total a formula over the right cells? did the chart survive
-the edit?), so no model grades another.
 
 You get `bench-results/report.md` with pass rates per task, why trials failed,
 which checks were missed most, and the time, model calls, and tool errors per
-trial. The generated files are kept beside it. An interrupted run picks up where
-it stopped. Use `--task` and `--trials` to run a smaller or larger set.
+trial. Each trial's file and full transcript are kept beside it. An interrupted
+run picks up where it stopped.
+
+`--task` and `--trials` change the size of the run, and `--reasoning-effort` sets
+how long a reasoning model thinks.
+
+No GPU or API key? Fork the repo and run the **Benchmark** workflow from the
+Actions tab. It runs each model on GitHub's own runners.
 
 ## Contributing
 
