@@ -211,3 +211,22 @@ def test_stalled_models_are_nudged_twice_at_most(tmp_path, stall):
 def test_ordinary_answers_are_not_nudged(tmp_path):
     result = _run(tmp_path, "I use create_document for that. What should it say?")
     assert result.rounds == 1 and result.errors == []
+
+
+def test_header_repeated_as_the_first_row_is_dropped(tmp_path):
+    sheet = {"name": "S", "columns": [{"header": "Item"}, {"header": "Cost"}],
+             "rows": [["item", "Cost"], ["a", 1], ["Total", "=SUM(B2:B2)"]]}
+    assert dispatch("create_spreadsheet", {"filename": "a.xlsx", "sheets": [sheet]}, tmp_path)["ok"]
+    ws = load_workbook(str(tmp_path / "a.xlsx"))["S"]
+    assert [row[0].value for row in ws.iter_rows()] == ["Item", "a", "Total"]
+
+
+def test_sheet_name_is_optional_only_when_unambiguous(tmp_path):
+    path = str(tmp_path / "a.xlsx")
+    edits = [{"op": "set_cells", "cells": {"A9": "x"}}]
+    dispatch("create_spreadsheet", {"filename": "a.xlsx", "sheets": _SHEETS}, tmp_path)
+    assert dispatch("edit_spreadsheet", {"path": path, "edits": edits}, tmp_path)["ok"]
+    two = [_SHEETS[0], {**_SHEETS[0], "name": "T"}]
+    dispatch("create_spreadsheet", {"filename": "a.xlsx", "sheets": two}, tmp_path)
+    outcome = dispatch("edit_spreadsheet", {"path": path, "edits": edits}, tmp_path)
+    assert outcome["ok"] is False and "has ['S', 'T']" in outcome["error"]

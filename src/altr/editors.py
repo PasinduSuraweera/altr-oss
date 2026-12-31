@@ -407,6 +407,8 @@ def edit_spreadsheet(
 
 
 def _worksheet(wb, name: str):
+    if not name and len(wb.worksheets) == 1:
+        return wb.worksheets[0]
     for ws in wb.worksheets:
         if ws.title.lower() == name.lower():
             return ws

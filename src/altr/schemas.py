@@ -232,6 +232,16 @@ class Sheet(BaseModel):
         description="Charts plotting this sheet's data, placed beside it.",
     )
 
+    @model_validator(mode="after")
+    def _drop_repeated_header(self) -> "Sheet":
+        """Models often repeat the column names as the first row of data."""
+        headers = [column.header.strip().lower() for column in self.columns]
+        if any(headers) and self.rows:
+            first = [str(cell or "").strip().lower() for cell in self.rows[0]]
+            if first == headers:
+                self.rows = self.rows[1:]
+        return self
+
 
 class SpreadsheetSpec(BaseModel):
     """An Excel workbook with one or more worksheets."""
@@ -439,7 +449,9 @@ class SetCells(BaseModel):
     """Write values into individual cells by A1-style reference."""
 
     op: Literal["set_cells"] = "set_cells"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     cells: dict[str, Cell] = Field(
         min_length=1,
         description="A1-style refs to values, e.g. {\"B2\": 120, \"C7\": \"=SUM(C2:C6)\"}.",
@@ -450,7 +462,9 @@ class AppendRows(BaseModel):
     """Add data rows after the last used row of a worksheet."""
 
     op: Literal["append_rows"] = "append_rows"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     rows: list[list[Cell]] = Field(min_length=1)
 
 
@@ -459,7 +473,9 @@ class InsertRows(BaseModel):
     total's formula and charts grow to include them, so leave those alone."""
 
     op: Literal["insert_rows"] = "insert_rows"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     before_row: int = Field(ge=1, description="1-based Excel row number.")
     rows: list[list[Cell]] = Field(min_length=1)
 
@@ -468,7 +484,9 @@ class DeleteRows(BaseModel):
     """Delete rows. Formulas and charts are adjusted to follow."""
 
     op: Literal["delete_rows"] = "delete_rows"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     first_row: int = Field(ge=1, description="1-based Excel row number.")
     count: int = Field(1, ge=1)
 
@@ -477,7 +495,9 @@ class FormatCells(TextStyle):
     """Restyle a range of cells without changing its values."""
 
     op: Literal["format_cells"] = "format_cells"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     range: str = Field(description="A1-style range, e.g. 'B2:B20', 'C:C', or 'A1'.")
     fill: HexColor | None = Field(None, description="Background color, hex.")
     number_format: NumberFormat | None = Field(None, description=_FORMAT_DESC)
@@ -487,7 +507,9 @@ class AddChart(BaseModel):
     """Add a chart of a worksheet's existing data."""
 
     op: Literal["add_chart"] = "add_chart"
-    sheet: str = Field(description="Worksheet name from read_office_file.")
+    sheet: str = Field(
+        "", description="Worksheet name; may be left out if there is only one."
+    )
     chart: SheetChart
 
 
