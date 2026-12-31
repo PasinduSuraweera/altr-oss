@@ -17,7 +17,7 @@ from openpyxl import Workbook
 from openpyxl.formatting.formatting import ConditionalFormattingList
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import Token, TokenizerError
-from openpyxl.utils import range_boundaries
+from openpyxl.utils import get_column_letter, range_boundaries
 from openpyxl.worksheet.cell_range import MultiCellRange
 from openpyxl.worksheet.formula import ArrayFormula
 from openpyxl.worksheet.worksheet import Worksheet
@@ -99,6 +99,33 @@ class RowShift:
         return None if _REF_ERROR in moved else moved
 
 
+def check_formula(ws: Worksheet, row: int, column: int, value) -> None:
+    """Reject a formula that adds up its own cell, which Excel shows as 0."""
+    if not isinstance(value, str) or not value.startswith("="):
+        return
+    try:
+        tokens = Tokenizer(value).items
+    except TokenizerError:
+        return
+    for token in tokens:
+        if token.type != Token.OPERAND or token.subtype != Token.RANGE:
+            continue
+        match = _RANGE.match(token.value)
+        if not match or not match["c1"]:
+            continue
+        sheet = (match["sheet"] or "")[:-1].strip("'").replace("''", "'")
+        if sheet and sheet.lower() != ws.title.lower():
+            continue
+        area = token.value.rpartition("!")[2].replace("$", "")
+        first_col, first_row, last_col, last_row = range_boundaries(area)
+        if first_col <= column <= last_col and first_row <= row <= last_row:
+            cell = f"{get_column_letter(column)}{row}"
+            raise ValueError(
+                f"{value} in {cell} of sheet {ws.title!r} includes its own cell, "
+                "a circular reference"
+            )
+
+
 def insert_rows(wb: Workbook, ws: Worksheet, at: int, rows: list[list]) -> RowShift:
     """Insert rows of values above row `at`, styled like the data around them."""
     if at > ws.max_row + 1:
@@ -136,6 +163,7 @@ def fill_row(ws: Worksheet, row: int, values: list, style_row: int | None) -> No
     for column in range(1, width + 1):
         cell = ws.cell(row, column)
         if column <= len(values):
+            check_formula(ws, row, column, values[column - 1])
             cell.value = values[column - 1]
         if style_row:
             cell._style = copy.copy(ws.cell(style_row, column)._style)

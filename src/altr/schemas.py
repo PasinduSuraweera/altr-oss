@@ -178,8 +178,14 @@ class Column(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _allow_missing_header(cls, data):
-        return {"header": "", **data} if isinstance(data, dict) else data
+    def _find_header(cls, data):
+        """Accept "Cost" and {"name": "Cost"} for {"header": "Cost"}."""
+        if isinstance(data, str):
+            return {"header": data}
+        if isinstance(data, dict) and "header" not in data:
+            names = (data.get(key) for key in ("name", "title", "text"))
+            return {**data, "header": next((n for n in names if n), "")}
+        return data
 
     width: float | None = Field(None, gt=0, description="Column width in characters.")
     number_format: NumberFormat | None = Field(None, description=_FORMAT_DESC)

@@ -31,7 +31,7 @@ from .renderers.docx import add_block, set_inline
 from .renderers.page_setup import apply_page_setup, read_page_setup
 from .renderers.pptx import add_slide, set_font
 from .renderers.xlsx import CHART_ROWS, add_chart_to_sheet, write_sheet
-from .rows import append_rows, delete_rows, insert_rows
+from .rows import append_rows, check_formula, delete_rows, insert_rows
 from .schemas import (
     AddChart,
     AddSheet,
@@ -373,7 +373,9 @@ def edit_spreadsheet(
         ws = _worksheet(wb, edit.sheet)
         if isinstance(edit, SetCells):
             for ref, value in edit.cells.items():
-                ws[ref] = value
+                cell = ws[ref]
+                check_formula(ws, cell.row, cell.column, value)
+                cell.value = value
         elif isinstance(edit, AppendRows):
             append_rows(ws, edit.rows)
         elif isinstance(edit, (InsertRows, DeleteRows)):

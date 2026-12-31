@@ -12,11 +12,11 @@ import json
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from . import editors
 from .renderers import render_document, render_presentation, render_spreadsheet
-from .repair import validate
+from .repair import InvalidArguments, validate
 from .schemas import (
     DocumentSpec,
     EditDocumentSpec,
@@ -155,6 +155,89 @@ def _slim(node):
     }
 
 
+# A worked example goes into each tool's description. Some servers (Ollama among
+# them) show certain models only the top level of a schema, so the description
+# is the one place every model gets to see what goes inside a list.
+_EXAMPLES: dict[str, dict[str, Any]] = {
+    "create_document": {
+        "filename": "guide.docx",
+        "title": "Field Guide",
+        "blocks": [
+            {"type": "heading", "level": 1, "text": "Birds"},
+            {"type": "paragraph", "text": "Seen in **May**."},
+            {"type": "bullet_list", "items": ["Owls", {"text": "Barn owl", "level": 1}]},
+            {"type": "table", "headers": ["Bird", "Count"], "rows": [["Robin", "12"]]},
+        ],
+    },
+    "create_spreadsheet": {
+        "filename": "sales.xlsx",
+        "sheets": [
+            {
+                "name": "Sales",
+                "columns": [
+                    {"header": "Month"},
+                    {"header": "Units", "number_format": "#,##0"},
+                ],
+                "rows": [["Jan", 40], ["Feb", 55], ["Total", "=SUM(B2:B3)"]],
+                "charts": [{"kind": "line", "title": "Units", "x_title": "Month"}],
+            }
+        ],
+    },
+    "create_presentation": {
+        "filename": "talk.pptx",
+        "slides": [
+            {"layout": "title", "title": "Birds", "subtitle": "A short tour"},
+            {"layout": "bullets", "title": "Owls", "bullets": ["Quiet"], "notes": "Say hi."},
+            {
+                "layout": "chart",
+                "title": "Sightings",
+                "chart": {
+                    "kind": "bar",
+                    "categories": ["May", "June"],
+                    "series": [{"name": "Owls", "values": [3, 5]}],
+                },
+            },
+        ],
+    },
+    "edit_document": {
+        "path": "guide.docx",
+        "edits": [
+            {"op": "replace_text", "find": "Robin", "replace": "Wren"},
+            {
+                "op": "insert_blocks",
+                "index": 4,
+                "position": "after",
+                "blocks": [{"type": "paragraph", "text": "New text."}],
+            },
+        ],
+    },
+    "edit_spreadsheet": {
+        "path": "sales.xlsx",
+        "edits": [
+            {"op": "set_cells", "sheet": "Sales", "cells": {"B2": 42}},
+            {"op": "insert_rows", "sheet": "Sales", "before_row": 3, "rows": [["Mid", 9]]},
+        ],
+    },
+    "edit_presentation": {
+        "path": "talk.pptx",
+        "edits": [
+            {"op": "set_slide_title", "index": 0, "title": "Garden Birds"},
+            {
+                "op": "insert_slides",
+                "before": 2,
+                "slides": [{"title": "Wrens", "bullets": ["Loud"]}],
+            },
+        ],
+    },
+}
+
+
+def _description(name: str) -> str:
+    example = _EXAMPLES.get(name)
+    text = _REGISTRY[name].description
+    return f"{text} Example: {json.dumps(example)}" if example else text
+
+
 def get_tools(names: list[str] | None = None) -> list[dict[str, Any]]:
     """OpenAI-format tool definitions for the document skills.
 
@@ -166,7 +249,7 @@ def get_tools(names: list[str] | None = None) -> list[dict[str, Any]]:
             "type": "function",
             "function": {
                 "name": name,
-                "description": tool.description,
+                "description": _description(name),
                 "parameters": _schema(tool.spec_cls),
             },
         }
@@ -178,7 +261,7 @@ def get_tools(names: list[str] | None = None) -> list[dict[str, Any]]:
 def get_tool_specs() -> list[tuple[str, str, dict[str, Any]]]:
     """(name, description, JSON schema) triples - handy for MCP servers."""
     return [
-        (name, tool.description, _schema(tool.spec_cls))
+        (name, _description(name), _schema(tool.spec_cls))
         for name, tool in _REGISTRY.items()
     ]
 
@@ -207,11 +290,21 @@ def dispatch(
             return {"ok": False, "error": f"arguments are not valid JSON: {e}"}
 
     try:
-        spec = validate(tool.spec_cls, arguments)
-    except ValidationError as e:
-        return {"ok": False, "error": f"invalid arguments: {e}"}
+        spec, ignored = validate(tool.spec_cls, arguments)
+    except InvalidArguments as e:
+        return {"ok": False, "error": f"invalid arguments:\n{e}"}
 
     try:
-        return tool.handler(spec, _Context(Path(out_dir), templates or {}, theme))
+        outcome = tool.handler(
+            spec, _Context(Path(out_dir), templates or {}, theme)
+        )
     except Exception as e:  # surface renderer/editor failures to the model
         return {"ok": False, "error": f"failed: {e}"}
+    if ignored:
+        notes = [outcome["warning"]] if "warning" in outcome else []
+        notes.append(
+            "These fields do not exist and had no effect. If the user needs what "
+            "they were for, do it with the valid fields: " + "; ".join(ignored[:5])
+        )
+        outcome["warning"] = " ".join(notes)
+    return outcome

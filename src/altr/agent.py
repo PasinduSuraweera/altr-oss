@@ -12,6 +12,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 from openai import BadRequestError, InternalServerError, OpenAI, RateLimitError
 
@@ -21,6 +22,35 @@ from .tools import dispatch, get_tools
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
+
+
+_MAX_NUDGES = 2
+_NUDGE = (
+    "Nothing was run: your reply was not a tool call. If the task is not done "
+    "yet, call the tool now through the tool-calling interface, not as text."
+)
+
+
+def _call_in_text(text: str, tool_names: list[str]):
+    """A tool call written out as JSON in the reply, the way small models do
+    when they miss the tool-calling format. None if there isn't a clear one."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        call, _ = json.JSONDecoder().raw_decode(text[start:])
+    except json.JSONDecodeError:
+        return None
+    arguments = call.get("arguments", call.get("parameters"))
+    if call.get("name") not in tool_names or not isinstance(arguments, dict):
+        return None
+    function = SimpleNamespace(name=call["name"], arguments=json.dumps(arguments))
+    return SimpleNamespace(id=f"text-{abs(hash(text)) % 10**8}", function=function)
+
+
+def _looks_like_a_call(text: str, tool_names: list[str]) -> bool:
+    names = "|".join(tool_names)
+    return bool(re.search(rf"\b({names})\b[\"']?\s*[({{\[,]", text))
 
 
 # What Ollama and llama.cpp say when a model's tool call is not valid JSON.
@@ -219,6 +249,8 @@ class OfficeAgent:
         if self.reasoning_effort is not None:
             request["reasoning_effort"] = self.reasoning_effort
 
+        tool_names = [tool["function"]["name"] for tool in request["tools"]]
+        nudges = 0
         rate_limit_waits = 0
         while result.rounds < self.max_rounds:
             try:
@@ -244,11 +276,24 @@ class OfficeAgent:
                 continue  # waiting doesn't consume a round
             result.rounds += 1
             message = response.choices[0].message
+            tool_calls = message.tool_calls
 
-            if not message.tool_calls:
-                result.reply = message.content or ""
-                messages.append({"role": "assistant", "content": result.reply})
-                return result
+            if not tool_calls:
+                text = message.content or ""
+                if call := _call_in_text(text, tool_names):
+                    tool_calls = [call]
+                else:
+                    messages.append({"role": "assistant", "content": text})
+                    stalled = _looks_like_a_call(text, tool_names) or not (
+                        text.strip() or result.files
+                    )
+                    if stalled and nudges < _MAX_NUDGES:
+                        nudges += 1
+                        messages.append({"role": "user", "content": _NUDGE})
+                        result.errors.append(_NUDGE)
+                        continue
+                    result.reply = text
+                    return result
 
             messages.append(
                 {
@@ -263,11 +308,11 @@ class OfficeAgent:
                                 "arguments": tc.function.arguments,
                             },
                         }
-                        for tc in message.tool_calls
+                        for tc in tool_calls
                     ],
                 }
             )
-            for tc in message.tool_calls:
+            for tc in tool_calls:
                 outcome = dispatch(
                     tc.function.name,
                     tc.function.arguments,

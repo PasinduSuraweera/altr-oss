@@ -1,6 +1,6 @@
 name: Benchmark
 
-# Runs `altr bench` once per model, each on its own runner. Ollama models run on
+# Runs `altr bench` with one runner per model and trial. Ollama models run on
 # the runner itself and need no API key. Hosted models need a repository secret:
 # GROQ_API_KEY or OPENROUTER_API_KEY.
 
@@ -32,8 +32,8 @@ permissions:
   contents: read
 
 env:
-  MODELS: ${{ inputs.models || 'ollama/qwen3.5:4b ollama/gemma4:e4b ollama/gemma4:e2b ollama/llama3.1:8b ollama/llama3.2:3b ollama/ministral-3:3b ollama/granite4:3b ollama/phi4-mini ollama/gpt-oss:20b' }}
-  TRIALS: ${{ inputs.trials || '1' }}
+  MODELS: ${{ inputs.models || 'ollama/qwen3.5:2b ollama/qwen3.5:4b ollama/qwen3.5:9b ollama/gemma4:e2b ollama/gemma4:e4b ollama/ministral-3:3b ollama/ministral-3:8b ollama/llama3.2:3b ollama/llama3.1:8b ollama/granite4:3b ollama/phi4-mini ollama/gpt-oss:20b' }}
+  TRIALS: ${{ inputs.trials || '3' }}
   TASKS: ${{ inputs.tasks }}
   EFFORT: ${{ inputs.reasoning_effort }}
 
@@ -42,9 +42,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       models: ${{ steps.list.outputs.models }}
+      trials: ${{ steps.list.outputs.trials }}
     steps:
       - id: list
-        run: echo "models=$(jq -cn --arg m "$MODELS" '$m | [splits("\\s+")] | map(select(. != "")) | unique')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "models=$(jq -cn --arg m "$MODELS" '$m | [splits("\\s+")] | map(select(. != "")) | unique')" >> "$GITHUB_OUTPUT"
+          echo "trials=$(jq -cn --argjson n "$TRIALS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
 
   bench:
     needs: plan
@@ -54,8 +57,10 @@ jobs:
       fail-fast: false
       matrix:
         model: ${{ fromJSON(needs.plan.outputs.models) }}
+        trial: ${{ fromJSON(needs.plan.outputs.trials) }}
     env:
       MODEL: ${{ matrix.model }}
+      TRIAL: ${{ matrix.trial }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -97,7 +102,7 @@ jobs:
           esac
           if [ -z "$key" ]; then echo "::error::no API key secret set for $MODEL"; exit 1; fi
           export OPENAI_API_KEY=$key
-          args=(--base-url "$url" --model "${MODEL#*/}" --trials "$TRIALS")
+          args=(--base-url "$url" --model "${MODEL#*/}" --trials 1 --first-trial "$TRIAL")
           args+=(--max-completion-tokens 4096 --timeout 1500)
           for task in $TASKS; do args+=(--task "$task"); done
           if [ -n "$EFFORT" ]; then args+=(--reasoning-effort "$EFFORT"); fi
@@ -138,7 +143,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bench-${{ steps.name.outputs.slug }}
+          name: bench-${{ steps.name.outputs.slug }}-${{ matrix.trial }}
           path: bench-results/
 
   report:
