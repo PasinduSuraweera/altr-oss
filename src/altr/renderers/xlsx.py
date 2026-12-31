@@ -13,6 +13,7 @@ from openpyxl.styles import Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from ..rows import check_formula
 from ..schemas import Sheet, SheetChart, SpreadsheetSpec
 from ..theme import DEFAULT_THEME, Theme
 
@@ -63,6 +64,8 @@ def write_sheet(wb: Workbook, sheet: Sheet, theme: Theme = DEFAULT_THEME) -> Non
     for r, row in enumerate(sheet.rows):
         is_total = r == total_row
         for c in range(1, width + 1):
+            if c <= len(row):
+                check_formula(ws, r + first_data_row, c, row[c - 1])
             cell = ws.cell(
                 row=r + first_data_row,
                 column=c,

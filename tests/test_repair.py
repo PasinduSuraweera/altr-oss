@@ -72,7 +72,7 @@ def test_reading_a_short_sheet_does_not_pad_it(tmp_path):
     dispatch("create_spreadsheet", {"filename": "a.xlsx", "sheets": _SHEETS}, tmp_path)
     outcome = dispatch("read_office_file", {"path": str(tmp_path / "a.xlsx")}, tmp_path)
     (sheet,) = outcome["content"]["sheets"]
-    assert sheet["rows"] == [["K", "V"], ["a", 1]]
+    assert sheet["rows"] == {"1": ["K", "V"], "2": ["a", 1]}
     assert (sheet["rows_shown"], sheet["total_rows"]) == (2, 2)
 
 
@@ -200,6 +200,8 @@ def test_tool_call_written_as_text_is_run(tmp_path):
     text = "Sure: " + json.dumps({"name": "create_document", "parameters": _CALL})
     result = _run(tmp_path, text, "Created a.docx.")
     assert result.files == [tmp_path / "a.docx"] and result.errors == []
+    text = f"create_document({json.dumps(_CALL)})"
+    assert _run(tmp_path, text, "Done.").files == [tmp_path / "a.docx"]
 
 
 @pytest.mark.parametrize("stall", ["", "create_document({", '{"name": "create_document", "par'])
@@ -230,3 +232,36 @@ def test_sheet_name_is_optional_only_when_unambiguous(tmp_path):
     dispatch("create_spreadsheet", {"filename": "a.xlsx", "sheets": two}, tmp_path)
     outcome = dispatch("edit_spreadsheet", {"path": path, "edits": edits}, tmp_path)
     assert outcome["ok"] is False and "has ['S', 'T']" in outcome["error"]
+
+
+@pytest.mark.parametrize(("typed", "footer"), [
+    ("Page X of Y", ""), ("Confidential | Page X of Y", "Confidential"),
+    ("Page {page} of {total}", ""), ("Page # / #", ""), ("Page [number]", ""),
+])
+def test_typed_out_page_numbers_become_real_ones(tmp_path, typed, footer):
+    dispatch("create_document", {"filename": "a.docx", "footer": typed,
+             "blocks": [{"type": "paragraph", "text": "x"}]}, tmp_path)
+    outcome = dispatch("read_office_file", {"path": str(tmp_path / "a.docx")}, tmp_path)
+    expected = {"page_numbers": True, **({"footer": footer} if footer else {})}
+    assert outcome["content"]["page_setup"] == expected
+
+
+def test_ordinary_footers_are_left_alone(tmp_path):
+    for footer in ("See page 4", "Page Xavier", "Front page news"):
+        dispatch("create_document", {"filename": "a.docx", "footer": footer,
+                 "blocks": [{"type": "paragraph", "text": "x"}]}, tmp_path)
+        outcome = dispatch("read_office_file", {"path": str(tmp_path / "a.docx")}, tmp_path)
+        assert outcome["content"]["page_setup"] == {"footer": footer}
+
+
+def test_totals_that_stop_short_are_pointed_out(tmp_path):
+    def create(formula):
+        sheet = {**_SHEETS[0], "rows": [["a", 1], ["b", 2], ["Total", formula]]}
+        return dispatch("create_spreadsheet", {"filename": "a.xlsx", "sheets": [sheet]}, tmp_path)
+
+    assert "leaves out B3" in create("=SUM(B2:B2)")["warning"]
+    assert "warning" not in create("=SUM(B2:B3)")
+    outcome = dispatch("edit_spreadsheet", {"path": str(tmp_path / "a.xlsx"), "edits": [
+        {"op": "set_cells", "cells": {"B4": "=SUM(B2:B2)"}}]}, tmp_path)
+    assert "leaves out B3" in outcome["warning"]
+    assert "circular" in create("=SUM(B2:B4)")["error"]

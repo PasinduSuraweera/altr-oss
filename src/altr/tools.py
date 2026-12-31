@@ -12,11 +12,13 @@ import json
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
+from openpyxl import load_workbook
 from pydantic import BaseModel
 
 from . import editors
 from .renderers import render_document, render_presentation, render_spreadsheet
 from .repair import InvalidArguments, validate
+from .rows import short_totals
 from .schemas import (
     DocumentSpec,
     EditDocumentSpec,
@@ -43,15 +45,25 @@ class _Tool(NamedTuple):
     handler: Callable[[BaseModel, _Context], dict[str, Any]]
 
 
-def _create(render, template_key: str | None):
+def _create(render, template_key: str):
     def handler(spec, context: _Context) -> dict[str, Any]:
-        options = {"theme": context.theme}
-        if template_key:
-            options["template"] = context.templates.get(template_key)
-        path = render(spec, context.out_dir, **options)
+        path = render(
+            spec,
+            context.out_dir,
+            template=context.templates.get(template_key),
+            theme=context.theme,
+        )
         return {"ok": True, "file": str(path)}
 
     return handler
+
+
+def _create_spreadsheet(spec, context: _Context) -> dict[str, Any]:
+    path = render_spreadsheet(spec, context.out_dir, theme=context.theme)
+    outcome = {"ok": True, "file": str(path)}
+    if warnings := short_totals(load_workbook(str(path))):
+        outcome["warning"] = " ".join(warnings)
+    return outcome
 
 
 def _read(spec, context: _Context) -> dict[str, Any]:
@@ -89,7 +101,7 @@ _REGISTRY: dict[str, _Tool] = {
         "bold header rows, number formats, column widths, frozen headers, formulas "
         "(string cells starting with '='), and bar/line/pie charts of the sheet's "
         "data.",
-        _create(render_spreadsheet, None),
+        _create_spreadsheet,
     ),
     "create_presentation": _Tool(
         PresentationSpec,
@@ -101,8 +113,8 @@ _REGISTRY: dict[str, _Tool] = {
     "read_office_file": _Tool(
         ReadFileSpec,
         "Inspect an existing .docx/.xlsx/.pptx: returns its paragraphs, sheet "
-        "data, or slides with the indexes the edit tools use. Always read a "
-        "file before editing it.",
+        "data by Excel row number, or slides with the indexes the edit tools use. "
+        "Always read a file before editing it.",
         _read,
     ),
     "edit_document": _Tool(
@@ -206,7 +218,7 @@ _EXAMPLES: dict[str, dict[str, Any]] = {
             {
                 "op": "insert_blocks",
                 "index": 4,
-                "position": "after",
+                "position": "before",
                 "blocks": [{"type": "paragraph", "text": "New text."}],
             },
         ],

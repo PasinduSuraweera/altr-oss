@@ -7,6 +7,7 @@ field descriptions model-facing - they are effectively prompt text.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal, Union
 
 from pydantic import (
@@ -148,6 +149,13 @@ Block = Annotated[
 ]
 
 
+_PAGE_PLACEHOLDER = r"(?:[XYN#]|\{[^{}]*\}|\[[^\[\]]*\]|<[^<>]*>)"
+_TYPED_PAGE_NUMBER = re.compile(
+    rf"\bpage\s+{_PAGE_PLACEHOLDER}(?!\w)(?:\s*(?:of|/)\s*{_PAGE_PLACEHOLDER}(?!\w))?",
+    re.IGNORECASE,
+)
+
+
 class PageSetup(_SharedFields):
     """Content repeated on every page."""
 
@@ -157,6 +165,17 @@ class PageSetup(_SharedFields):
     watermark: str | None = Field(
         None, description="Large faint text behind every page, e.g. 'DRAFT'."
     )
+
+    @model_validator(mode="after")
+    def _use_real_page_numbers(self):
+        """Turn a typed-out 'Page X of Y' into page numbers that work."""
+        if self.footer and (match := _TYPED_PAGE_NUMBER.search(self.footer)):
+            self.footer = (
+                self.footer[: match.start()] + self.footer[match.end() :]
+            ).strip(" |-\t")
+            if self.page_numbers is None:
+                self.page_numbers = True
+        return self
 
 
 class DocumentSpec(PageSetup):

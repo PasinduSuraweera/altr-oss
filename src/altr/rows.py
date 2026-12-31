@@ -126,6 +126,39 @@ def check_formula(ws: Worksheet, row: int, column: int, value) -> None:
             )
 
 
+_SIMPLE_SUM = re.compile(
+    r"^=\s*SUM\(\s*\$?([A-Z]{1,3})\$?\d+:\$?([A-Z]{1,3})\$?(\d+)\s*\)$", re.IGNORECASE
+)
+
+
+def short_totals(wb: Workbook) -> list[str]:
+    """Warnings for totals that stop short of the numbers right above them, the
+    same slip Excel marks with 'formula omits adjacent cells'."""
+    found = []
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            if not (isinstance(row[0].value, str) and "total" in row[0].value.lower()):
+                continue
+            for cell in row[1:]:
+                match = _SIMPLE_SUM.match(cell.value) if isinstance(cell.value, str) else None
+                if not match or {match[1].upper(), match[2].upper()} != {cell.column_letter}:
+                    continue
+                skipped = [
+                    ws.cell(r, cell.column)
+                    for r in range(int(match[3]) + 1, cell.row)
+                ]
+                if skipped and all(
+                    isinstance(c.value, (int, float)) and not isinstance(c.value, bool)
+                    for c in skipped
+                ):
+                    cells = ", ".join(c.coordinate for c in skipped[:5])
+                    found.append(
+                        f"{cell.value} in {cell.coordinate} of sheet {ws.title!r} "
+                        f"leaves out {cells}. Fix it if that was not intended."
+                    )
+    return found
+
+
 def insert_rows(wb: Workbook, ws: Worksheet, at: int, rows: list[list]) -> RowShift:
     """Insert rows of values above row `at`, styled like the data around them."""
     if at > ws.max_row + 1:

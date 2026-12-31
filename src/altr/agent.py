@@ -32,20 +32,25 @@ _NUDGE = (
 
 
 def _call_in_text(text: str, tool_names: list[str]):
-    """A tool call written out as JSON in the reply, the way small models do
-    when they miss the tool-calling format. None if there isn't a clear one."""
+    """A tool call written out in the reply, the way small models do when they
+    miss the tool-calling format: {"name": ..., "arguments": {...}} or
+    tool_name({...}). None if there isn't a clear one."""
     start = text.find("{")
     if start < 0:
         return None
     try:
-        call, _ = json.JSONDecoder().raw_decode(text[start:])
+        found, _ = json.JSONDecoder().raw_decode(text[start:])
     except json.JSONDecodeError:
         return None
-    arguments = call.get("arguments", call.get("parameters"))
-    if call.get("name") not in tool_names or not isinstance(arguments, dict):
+    if found.get("name") in tool_names:
+        name, arguments = found["name"], found.get("arguments", found.get("parameters"))
+    else:
+        before = re.search(r"(\w+)\s*\(?\s*$", text[:start])
+        name, arguments = before and before[1], found
+    if name not in tool_names or not isinstance(arguments, dict):
         return None
-    function = SimpleNamespace(name=call["name"], arguments=json.dumps(arguments))
-    return SimpleNamespace(id=f"text-{abs(hash(text)) % 10**8}", function=function)
+    function = SimpleNamespace(name=name, arguments=json.dumps(arguments))
+    return SimpleNamespace(id=f"text-{len(text)}-{start}", function=function)
 
 
 def _looks_like_a_call(text: str, tool_names: list[str]) -> bool:

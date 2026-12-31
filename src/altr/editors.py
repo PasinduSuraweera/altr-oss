@@ -31,7 +31,13 @@ from .renderers.docx import add_block, set_inline
 from .renderers.page_setup import apply_page_setup, read_page_setup
 from .renderers.pptx import add_slide, set_font
 from .renderers.xlsx import CHART_ROWS, add_chart_to_sheet, write_sheet
-from .rows import append_rows, check_formula, delete_rows, insert_rows
+from .rows import (
+    append_rows,
+    check_formula,
+    delete_rows,
+    insert_rows,
+    short_totals,
+)
 from .schemas import (
     AddChart,
     AddSheet,
@@ -143,16 +149,18 @@ def _read_xlsx(path: Path) -> dict:
     wb = _load_workbook(path)
     sheets = []
     for ws in wb.worksheets:
-        rows = []
+        rows = {}  # by Excel row number, so the model never has to count
         total_rows = ws.max_row  # asking iter_rows for more would create them
-        for row in ws.iter_rows(
-            max_row=min(total_rows, _READ_ROW_CAP), values_only=True
-        ):
-            rows.append([_clip(v) if isinstance(v, str) else v for v in row])
+        shown = min(total_rows, _READ_ROW_CAP)
+        for number, row in enumerate(ws.iter_rows(max_row=shown, values_only=True), 1):
+            if any(value is not None for value in row):
+                rows[str(number)] = [
+                    _clip(v) if isinstance(v, str) else v for v in row
+                ]
         sheets.append(
             {
                 "name": ws.title,
-                "rows_shown": len(rows),
+                "rows_shown": shown,
                 "total_rows": total_rows,
                 "rows": rows,
                 "charts": len(ws._charts),
@@ -398,11 +406,14 @@ def edit_spreadsheet(
     wb.save(buffer)
     path.write_bytes(drawings.restore(buffer.getvalue()))
     result = {"ok": True, "file": str(path)}
+    warnings_found = short_totals(wb)
     if lost := _unsupported_features(drawings):
-        result["warning"] = (
+        warnings_found.append(
             f"the xlsx editor cannot keep {' or '.join(lost)}; they were removed. "
             "Tell the user."
         )
+    if warnings_found:
+        result["warning"] = " ".join(warnings_found)
     return result
 
 
