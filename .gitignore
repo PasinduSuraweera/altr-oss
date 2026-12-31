@@ -11,6 +11,7 @@ build/
 /output/
 /smoke/
 /live-out*/
+/bench-results/
 
 # Editor/OS noise
 .idea/
