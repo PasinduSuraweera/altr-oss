@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from openai import BadRequestError, OpenAI, RateLimitError
+from openai import BadRequestError, InternalServerError, OpenAI, RateLimitError
 
 from .prompts import SYSTEM_PROMPT
 from .theme import DEFAULT_THEME, Theme
@@ -21,6 +21,27 @@ from .tools import dispatch, get_tools
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
+
+
+# What Ollama and llama.cpp say when a model's tool call is not valid JSON.
+_MALFORMED_CALL = re.compile(
+    r"invalid character|unexpected end of JSON|parsing tool call|failed to parse",
+    re.IGNORECASE,
+)
+
+
+def _malformed_call_feedback(error: InternalServerError) -> str | None:
+    """Feedback for the model when a local server could not parse its tool call.
+
+    Ollama answers 500 instead of returning the broken call. Returns None for
+    real server failures, which should keep raising.
+    """
+    if not _MALFORMED_CALL.search(str(error)):
+        return None
+    return (
+        "Your last tool call was not valid JSON, so it could not be run "
+        f"({error}). Call the tool again with complete, valid JSON arguments."
+    )
 
 
 def _tool_use_failure_feedback(error: BadRequestError) -> str | None:
@@ -204,8 +225,11 @@ class OfficeAgent:
                 response = self.client.chat.completions.create(
                     messages=messages, **request
                 )
-            except BadRequestError as e:
-                feedback = _tool_use_failure_feedback(e)
+            except (BadRequestError, InternalServerError) as e:
+                if isinstance(e, InternalServerError):
+                    feedback = _malformed_call_feedback(e)
+                else:
+                    feedback = _tool_use_failure_feedback(e)
                 if feedback is None:
                     raise
                 messages.append({"role": "user", "content": feedback})
@@ -223,6 +247,7 @@ class OfficeAgent:
 
             if not message.tool_calls:
                 result.reply = message.content or ""
+                messages.append({"role": "assistant", "content": result.reply})
                 return result
 
             messages.append(

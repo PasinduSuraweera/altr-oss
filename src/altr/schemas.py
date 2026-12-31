@@ -9,9 +9,17 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Union
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from .formats import normalize_number_format
+from .repair import number_from_text
 from .theme import normalize_hex
 
 ChartType = Literal["bar", "line", "pie"]
@@ -161,11 +169,18 @@ class DocumentSpec(PageSetup):
 
 # --- Spreadsheets (.xlsx) ---------------------------------------------------
 
-Cell = Union[str, int, float, bool, None]
+# Text cells holding a plain number become numbers, or formulas would skip them.
+Cell = Annotated[Union[str, int, float, bool, None], BeforeValidator(number_from_text)]
 
 
 class Column(BaseModel):
     header: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _allow_missing_header(cls, data):
+        return {"header": "", **data} if isinstance(data, dict) else data
+
     width: float | None = Field(None, gt=0, description="Column width in characters.")
     number_format: NumberFormat | None = Field(None, description=_FORMAT_DESC)
 
@@ -267,6 +282,16 @@ class Slide(BaseModel):
     chart: SlideChart | None = Field(None, description="Required for the 'chart' layout.")
     image: SlideImage | None = Field(None, description="Required for the 'image' layout.")
     notes: str | None = Field(None, description="Speaker notes for this slide.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _find_title(cls, data):
+        """Models often title the chart instead of the slide it is on."""
+        if isinstance(data, dict) and not data.get("title"):
+            chart = data.get("chart")
+            title = chart.get("title") if isinstance(chart, dict) else None
+            return {**data, "title": title or ""}
+        return data
 
     @model_validator(mode="after")
     def _check_layout_content(self) -> "Slide":
@@ -424,8 +449,8 @@ class AppendRows(BaseModel):
 
 
 class InsertRows(BaseModel):
-    """Insert data rows above an existing row, e.g. above a Total row. Formulas
-    and charts are adjusted to follow."""
+    """Insert data rows above an existing row, e.g. above a Total row. The
+    total's formula and charts grow to include them, so leave those alone."""
 
     op: Literal["insert_rows"] = "insert_rows"
     sheet: str = Field(description="Worksheet name from read_office_file.")

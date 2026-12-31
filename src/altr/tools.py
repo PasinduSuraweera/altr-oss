@@ -16,6 +16,7 @@ from pydantic import BaseModel, ValidationError
 
 from . import editors
 from .renderers import render_document, render_presentation, render_spreadsheet
+from .repair import validate
 from .schemas import (
     DocumentSpec,
     EditDocumentSpec,
@@ -206,7 +207,7 @@ def dispatch(
             return {"ok": False, "error": f"arguments are not valid JSON: {e}"}
 
     try:
-        spec = tool.spec_cls.model_validate(arguments)
+        spec = validate(tool.spec_cls, arguments)
     except ValidationError as e:
         return {"ok": False, "error": f"invalid arguments: {e}"}
 

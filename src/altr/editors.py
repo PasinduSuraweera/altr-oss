@@ -144,13 +144,16 @@ def _read_xlsx(path: Path) -> dict:
     sheets = []
     for ws in wb.worksheets:
         rows = []
-        for row in ws.iter_rows(max_row=_READ_ROW_CAP, values_only=True):
+        total_rows = ws.max_row  # asking iter_rows for more would create them
+        for row in ws.iter_rows(
+            max_row=min(total_rows, _READ_ROW_CAP), values_only=True
+        ):
             rows.append([_clip(v) if isinstance(v, str) else v for v in row])
         sheets.append(
             {
                 "name": ws.title,
                 "rows_shown": len(rows),
-                "total_rows": ws.max_row,
+                "total_rows": total_rows,
                 "rows": rows,
                 "charts": len(ws._charts),
             }

@@ -32,9 +32,9 @@ permissions:
   contents: read
 
 env:
-  MODELS: ${{ inputs.models || 'ollama/qwen3.5:4b ollama/ministral-3:8b ollama/ministral-3:3b ollama/llama3.1:8b ollama/qwen3.5:2b ollama/granite4:3b' }}
+  MODELS: ${{ inputs.models || 'ollama/qwen3.5:4b ollama/gemma4:e4b ollama/gemma4:e2b ollama/llama3.1:8b ollama/llama3.2:3b ollama/ministral-3:3b ollama/granite4:3b ollama/phi4-mini ollama/gpt-oss:20b' }}
   TRIALS: ${{ inputs.trials || '1' }}
-  TASKS: ${{ inputs.tasks || (github.event_name == 'push' && 'budget edit-spreadsheet edit-document slide-chart') || '' }}
+  TASKS: ${{ inputs.tasks }}
   EFFORT: ${{ inputs.reasoning_effort }}
 
 jobs:

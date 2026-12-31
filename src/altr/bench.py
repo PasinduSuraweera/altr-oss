@@ -383,12 +383,14 @@ def run_benchmark(
     out_dir: str | Path,
     tasks: Iterable[str] | None = None,
     trials: int = 3,
+    first_trial: int = 1,
     log: Callable[[str], None] = print,
 ) -> Path:
     """Run every task `trials` times per model; returns the results file.
 
     `make_agent(model, out_dir)` builds the agent for one trial. Trials already
-    in the results file are skipped, except those lost to API errors.
+    in the results file are skipped, except those lost to API errors. To split
+    trials across machines, give each a different `first_trial`.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -403,7 +405,7 @@ def run_benchmark(
         for model in models:
             folder = re.sub(r"[^\w.-]+", "_", model)
             for task in chosen:
-                for trial in range(1, trials + 1):
+                for trial in range(first_trial, first_trial + trials):
                     if (model, task.id, trial) in done:
                         continue
                     trial_dir = out_dir / "files" / folder / task.id / str(trial)

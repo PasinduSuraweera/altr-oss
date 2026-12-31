@@ -86,6 +86,10 @@ def main(argv: list[str] | None = None) -> int:
         help=f"run only this task (repeatable): {', '.join(TASKS)}",
     )
     bench.add_argument("--trials", type=int, default=3, help="runs per model and task (default: 3)")
+    bench.add_argument(
+        "--first-trial", type=int, default=1, metavar="N",
+        help="number trials from N, to split them across machines",
+    )
     bench.add_argument("--out", default="bench-results", help="results directory (default: ./bench-results)")
     _add_model_options(bench)
 
@@ -207,6 +211,7 @@ def _bench(args: argparse.Namespace) -> int:
         args.out,
         tasks=args.tasks,
         trials=args.trials,
+        first_trial=args.first_trial,
     )
     print()
     print(report(load_results(results)))
