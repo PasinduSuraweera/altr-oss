@@ -9,9 +9,45 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from .formats import normalize_number_format
+from .theme import normalize_hex
 
 ChartType = Literal["bar", "line", "pie"]
+
+HexColor = Annotated[str, AfterValidator(normalize_hex)]
+NumberFormat = Annotated[str, AfterValidator(normalize_number_format)]
+
+_FORMAT_DESC = "Excel number format, e.g. '$#,##0', '0.0%', 'yyyy-mm-dd'."
+
+
+def _own_fields_first(schema: dict, cls: type[BaseModel]) -> None:
+    """List a model's own fields before the ones it shares with others, so the
+    JSON schema shows the model 'op' or 'filename' first."""
+    shared = {
+        name
+        for base in cls.__mro__[1:]
+        if issubclass(base, BaseModel)
+        for name in base.model_fields
+    }
+    properties = schema["properties"]
+    schema["properties"] = {
+        name: properties[name] for name in sorted(properties, key=shared.__contains__)
+    }
+
+
+class _SharedFields(BaseModel):
+    model_config = ConfigDict(json_schema_extra=_own_fields_first)
+
+
+class TextStyle(_SharedFields):
+    """Character formatting; omitted fields are left as they are."""
+
+    bold: bool | None = None
+    italic: bool | None = None
+    color: HexColor | None = Field(None, description="Hex, e.g. '#C00000'.")
+    size: float | None = Field(None, ge=6, le=96, description="Font size in points.")
 
 # --- Word documents (.docx) -------------------------------------------------
 
@@ -29,14 +65,31 @@ class Paragraph(BaseModel):
     )
 
 
+class ListItem(BaseModel):
+    text: str
+    level: int = Field(0, ge=0, le=8, description="Indent level; 0 is top level.")
+    numbered: bool | None = Field(
+        None, description="Set only to differ from the list's own type."
+    )
+
+
+_ITEMS_DESC = "Plain strings, or {text, level} objects for nested items."
+
+
 class BulletList(BaseModel):
     type: Literal["bullet_list"] = "bullet_list"
-    items: list[str] = Field(min_length=1)
+    items: list[str | ListItem] = Field(min_length=1, description=_ITEMS_DESC)
 
 
 class NumberedList(BaseModel):
     type: Literal["numbered_list"] = "numbered_list"
-    items: list[str] = Field(min_length=1)
+    items: list[str | ListItem] = Field(min_length=1, description=_ITEMS_DESC)
+    start: int = Field(1, ge=0, description="Number of the first item.")
+
+
+class Quote(BaseModel):
+    type: Literal["quote"] = "quote"
+    text: str = Field(description="Block quotation; newlines separate paragraphs.")
 
 
 class Table(BaseModel):
@@ -62,7 +115,8 @@ class Markdown(BaseModel):
     type: Literal["markdown"] = "markdown"
     text: str = Field(
         description="Markdown converted to document content. Supports #-headings, "
-        "-/1. lists, | pipe tables |, paragraphs, and inline **bold**/*italic*/`code`."
+        "nested -/1. lists, > quotes, | pipe tables |, paragraphs, and inline "
+        "**bold**/*italic*/`code`."
     )
 
 
@@ -71,12 +125,33 @@ class PageBreak(BaseModel):
 
 
 Block = Annotated[
-    Union[Heading, Paragraph, BulletList, NumberedList, Table, Image, Markdown, PageBreak],
+    Union[
+        Heading,
+        Paragraph,
+        BulletList,
+        NumberedList,
+        Quote,
+        Table,
+        Image,
+        Markdown,
+        PageBreak,
+    ],
     Field(discriminator="type"),
 ]
 
 
-class DocumentSpec(BaseModel):
+class PageSetup(_SharedFields):
+    """Content repeated on every page."""
+
+    header: str | None = Field(None, description="Text at the top of every page.")
+    footer: str | None = Field(None, description="Text at the bottom of every page.")
+    page_numbers: bool | None = Field(None, description="Show 'Page X of Y' in the footer.")
+    watermark: str | None = Field(
+        None, description="Large faint text behind every page, e.g. 'DRAFT'."
+    )
+
+
+class DocumentSpec(PageSetup):
     """A Word document composed of ordered content blocks."""
 
     filename: str = Field(description="Output file name, e.g. 'report.docx'.")
@@ -92,9 +167,20 @@ Cell = Union[str, int, float, bool, None]
 class Column(BaseModel):
     header: str
     width: float | None = Field(None, gt=0, description="Column width in characters.")
+    number_format: NumberFormat | None = Field(None, description=_FORMAT_DESC)
 
 
-class SheetChart(BaseModel):
+class ChartAxes(_SharedFields):
+    """Axis options shared by sheet and slide charts; pie charts have no axes."""
+
+    x_title: str | None = Field(None, description="Category axis title.")
+    y_title: str | None = Field(None, description="Value axis title, e.g. 'USD'.")
+    number_format: NumberFormat | None = Field(
+        None, description="Value axis number format, e.g. '$#,##0'."
+    )
+
+
+class SheetChart(ChartAxes):
     """A chart embedded in a worksheet, built from the sheet's own data."""
 
     kind: ChartType = "bar"
@@ -146,7 +232,7 @@ class ChartSeries(BaseModel):
     values: list[float] = Field(min_length=1)
 
 
-class SlideChart(BaseModel):
+class SlideChart(ChartAxes):
     """A chart drawn on a slide from inline data."""
 
     kind: ChartType = "bar"
@@ -222,6 +308,15 @@ class AppendBlocks(BaseModel):
     blocks: list[Block] = Field(min_length=1)
 
 
+class InsertBlocks(BaseModel):
+    """Add new content blocks next to an existing paragraph."""
+
+    op: Literal["insert_blocks"] = "insert_blocks"
+    index: int = Field(ge=0, description="Paragraph index from read_office_file.")
+    position: Literal["before", "after"] = "after"
+    blocks: list[Block] = Field(min_length=1)
+
+
 class ReplaceText(BaseModel):
     """Replace every occurrence of a phrase throughout the document."""
 
@@ -243,14 +338,67 @@ class DeleteParagraph(BaseModel):
     index: int = Field(ge=0, description="Paragraph index from read_office_file.")
 
 
+class StyleParagraph(TextStyle):
+    """Restyle one paragraph without changing its text."""
+
+    op: Literal["style_paragraph"] = "style_paragraph"
+    index: int = Field(ge=0, description="Paragraph index from read_office_file.")
+    style: str | None = Field(
+        None, description="Named Word style, e.g. 'Heading 2', 'Normal', 'Quote'."
+    )
+    align: Literal["left", "center", "right", "justify"] | None = None
+
+
+class TableCell(BaseModel):
+    row: int = Field(ge=0, description="0 is the header row.")
+    column: int = Field(ge=0, description="0 is the first column.")
+    text: str
+
+
+class EditTable(BaseModel):
+    """Change an existing table. Row numbers refer to the table as read."""
+
+    op: Literal["edit_table"] = "edit_table"
+    table: int = Field(ge=0, description="Table index from read_office_file.")
+    set_cells: list[TableCell] = Field(default_factory=list)
+    delete_rows: list[int] = Field(default_factory=list)
+    add_rows: list[list[str]] = Field(default_factory=list)
+    add_before_row: int | None = Field(
+        None, ge=0, description="Where add_rows go; omit to add at the bottom."
+    )
+
+    @model_validator(mode="after")
+    def _check_has_work(self) -> "EditTable":
+        if not (self.set_cells or self.delete_rows or self.add_rows):
+            raise ValueError("edit_table needs set_cells, delete_rows, or add_rows")
+        return self
+
+
+class SetPageSetup(PageSetup):
+    """Set the header, footer, page numbers, or watermark. Omitted fields stay
+    as they are; an empty string removes that element."""
+
+    op: Literal["set_page_setup"] = "set_page_setup"
+
+
 DocEdit = Annotated[
-    Union[AppendBlocks, ReplaceText, SetParagraph, DeleteParagraph],
+    Union[
+        AppendBlocks,
+        InsertBlocks,
+        ReplaceText,
+        SetParagraph,
+        StyleParagraph,
+        DeleteParagraph,
+        EditTable,
+        SetPageSetup,
+    ],
     Field(discriminator="op"),
 ]
 
 
 class EditDocumentSpec(BaseModel):
-    """Edits applied in order to an existing Word document."""
+    """Edits to an existing Word document. Every index refers to the file as
+    read, so earlier edits in the same call never shift later ones."""
 
     path: str = Field(description=_PATH_DESC)
     edits: list[DocEdit] = Field(min_length=1)
@@ -275,6 +423,43 @@ class AppendRows(BaseModel):
     rows: list[list[Cell]] = Field(min_length=1)
 
 
+class InsertRows(BaseModel):
+    """Insert data rows above an existing row, e.g. above a Total row. Formulas
+    and charts are adjusted to follow."""
+
+    op: Literal["insert_rows"] = "insert_rows"
+    sheet: str = Field(description="Worksheet name from read_office_file.")
+    before_row: int = Field(ge=1, description="1-based Excel row number.")
+    rows: list[list[Cell]] = Field(min_length=1)
+
+
+class DeleteRows(BaseModel):
+    """Delete rows. Formulas and charts are adjusted to follow."""
+
+    op: Literal["delete_rows"] = "delete_rows"
+    sheet: str = Field(description="Worksheet name from read_office_file.")
+    first_row: int = Field(ge=1, description="1-based Excel row number.")
+    count: int = Field(1, ge=1)
+
+
+class FormatCells(TextStyle):
+    """Restyle a range of cells without changing its values."""
+
+    op: Literal["format_cells"] = "format_cells"
+    sheet: str = Field(description="Worksheet name from read_office_file.")
+    range: str = Field(description="A1-style range, e.g. 'B2:B20', 'C:C', or 'A1'.")
+    fill: HexColor | None = Field(None, description="Background color, hex.")
+    number_format: NumberFormat | None = Field(None, description=_FORMAT_DESC)
+
+
+class AddChart(BaseModel):
+    """Add a chart of a worksheet's existing data."""
+
+    op: Literal["add_chart"] = "add_chart"
+    sheet: str = Field(description="Worksheet name from read_office_file.")
+    chart: SheetChart
+
+
 class AddSheet(BaseModel):
     """Add a whole new worksheet to the workbook."""
 
@@ -283,12 +468,16 @@ class AddSheet(BaseModel):
 
 
 SheetEdit = Annotated[
-    Union[SetCells, AppendRows, AddSheet], Field(discriminator="op")
+    Union[
+        SetCells, AppendRows, InsertRows, DeleteRows, FormatCells, AddChart, AddSheet
+    ],
+    Field(discriminator="op"),
 ]
 
 
 class EditSpreadsheetSpec(BaseModel):
-    """Edits applied in order to an existing Excel workbook."""
+    """Edits applied in order to an existing Excel workbook. Inserting or
+    deleting rows shifts the row numbers later edits must use."""
 
     path: str = Field(description=_PATH_DESC)
     edits: list[SheetEdit] = Field(min_length=1)
@@ -299,6 +488,35 @@ class AppendSlides(BaseModel):
 
     op: Literal["append_slides"] = "append_slides"
     slides: list[Slide] = Field(min_length=1)
+
+
+class InsertSlides(BaseModel):
+    """Add new slides before an existing slide."""
+
+    op: Literal["insert_slides"] = "insert_slides"
+    before: int = Field(ge=0, description="Slide index from read_office_file.")
+    slides: list[Slide] = Field(min_length=1)
+
+
+class DeleteSlide(BaseModel):
+    op: Literal["delete_slide"] = "delete_slide"
+    index: int = Field(ge=0, description="Slide index from read_office_file.")
+
+
+class SetBullets(BaseModel):
+    """Replace the bullets of one slide, keeping its look."""
+
+    op: Literal["set_bullets"] = "set_bullets"
+    index: int = Field(ge=0, description="Slide index from read_office_file.")
+    bullets: list[str | BulletPoint] = Field(min_length=1)
+
+
+class StyleSlideText(TextStyle):
+    """Restyle a slide's title or body text."""
+
+    op: Literal["style_text"] = "style_text"
+    index: int = Field(ge=0, description="Slide index from read_office_file.")
+    target: Literal["title", "body"] = "body"
 
 
 class SetSlideTitle(BaseModel):
@@ -316,12 +534,22 @@ class ReplaceSlideText(BaseModel):
 
 
 SlideEdit = Annotated[
-    Union[AppendSlides, SetSlideTitle, ReplaceSlideText], Field(discriminator="op")
+    Union[
+        AppendSlides,
+        InsertSlides,
+        DeleteSlide,
+        SetSlideTitle,
+        SetBullets,
+        StyleSlideText,
+        ReplaceSlideText,
+    ],
+    Field(discriminator="op"),
 ]
 
 
 class EditPresentationSpec(BaseModel):
-    """Edits applied in order to an existing PowerPoint deck."""
+    """Edits to an existing PowerPoint deck. Every index refers to the file as
+    read, so earlier edits in the same call never shift later ones."""
 
     path: str = Field(description=_PATH_DESC)
     edits: list[SlideEdit] = Field(min_length=1)

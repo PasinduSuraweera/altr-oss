@@ -99,7 +99,7 @@ def test_edit_spreadsheet_ops(tmp_path):
     assert wb["Notes"]["A1"].value == "reviewed"
 
 
-def test_edit_spreadsheet_warns_about_charts(tmp_path):
+def test_edit_spreadsheet_keeps_charts_without_a_warning(tmp_path):
     spec = SpreadsheetSpec.model_validate(
         {
             "filename": "charted.xlsx",
@@ -119,8 +119,9 @@ def test_edit_spreadsheet_warns_about_charts(tmp_path):
         {"path": str(path), "edits": [{"op": "set_cells", "sheet": "Data", "cells": {"B2": 9}}]},
         out_dir=tmp_path,
     )
-    assert outcome["ok"]
-    assert "charts" in outcome.get("warning", "")
+    # A warning here would make the model recreate the chart, doubling it.
+    assert outcome == {"ok": True, "file": str(path)}
+    assert len(load_workbook(str(path))["Data"]._charts) == 1
 
 
 def test_edit_presentation_ops(tmp_path):
