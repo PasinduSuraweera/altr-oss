@@ -25,15 +25,13 @@ on:
       reasoning_effort:
         description: "Empty for each model's default; 'none' turns thinking off on Ollama"
         default: ""
-  push:
-    branches: ["feat/benchmark-many-models"]
 
 permissions:
   contents: read
 
 env:
-  MODELS: ${{ inputs.models || 'ollama/qwen3.5:2b ollama/qwen3.5:4b ollama/qwen3.5:9b ollama/gemma4:e2b ollama/gemma4:e4b ollama/ministral-3:3b ollama/ministral-3:8b ollama/llama3.2:3b ollama/llama3.1:8b ollama/granite4:3b ollama/phi4-mini ollama/gpt-oss:20b' }}
-  TRIALS: ${{ inputs.trials || '3' }}
+  MODELS: ${{ inputs.models }}
+  TRIALS: ${{ inputs.trials }}
   TASKS: ${{ inputs.tasks }}
   EFFORT: ${{ inputs.reasoning_effort }}
 
